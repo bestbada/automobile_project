@@ -15,7 +15,7 @@ from .lane_cv import LaneDetector, IW, IH
 # 명령값 → 차량 이동 추정(검출기 예측용). 시뮬: 속도 cmd/255*5 m/s, 조향 cmd ±7 ↔ ±0.45rad, 음수=좌
 WHEELBASE, MAX_STEER, STEER_SIGN, CMD_TO_MPS = 0.59, 0.45, -1, 5.0 / 255
 # motion_planner_node.roi_to_vehicle의 역변환
-CAM_X, BEV_FAR, BEV_NEAR, BEV_H, ROI_CUT, PX_PER_M, IMG_CX = 0.24, 2.5, 0.85, 576, 300, 410 / 0.866, 512
+CAM_X, BEV_FAR, BEV_NEAR, BEV_H, ROI_CUT, PX_PER_M, IMG_CX = 0.16, 2.5, 0.85, 576, 300, 410 / 0.866, 512
 
 
 def vehicle_to_roi(fwd, left):

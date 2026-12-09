@@ -17,7 +17,7 @@ PUB_TOPIC_NAME = "topic_control_signal"
 WHEELBASE = 0.59          # 축간거리(m)
 MAX_STEER = 0.45          # 조향 명령 ±7 ↔ 바퀴 ±0.45rad
 STEER_SIGN = -1           # 명령 음수 = 좌회전 (simulation config driving STEERING=-1)
-CAM_X = 0.24              # 뒷바퀴축 → 카메라 전방 거리(m)
+CAM_X = 0.16              # 뒷바퀴축 → 카메라 전방 거리(m)
 BEV_FAR, BEV_NEAR, BEV_H = 2.5, 0.85, 576   # BEV 0행=카메라 앞 2.5m, 576행=0.85m (지면 선형)
 ROI_CUT = 300             # roi_rectangle_below cutting_idx
 PX_PER_M = 410 / 0.866    # BEV 차로폭 410px = 0.866m

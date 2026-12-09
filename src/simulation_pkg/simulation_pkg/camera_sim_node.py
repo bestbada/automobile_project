@@ -25,8 +25,8 @@ from cv_bridge import CvBridge
 from sensor_msgs.msg import Image
 from nav_msgs.msg import Odometry
 
-# 전방 카메라(cle53 model.sdf): 1024x576, hfov 1.2292, 아래로 0.26529rad 숙임
-IW, IH, HFOV, PITCH = 1024, 576, 1.2292, 0.26529
+# 전방 카메라(cle53 model.sdf): 1024x576, hfov 1.2292, 아래로 10도 숙임
+IW, IH, HFOV, PITCH = 1024, 576, 1.2292, 0.17453
 FX = IW / 2 / math.tan(HFOV / 2)
 LOW = 8   # 역광은 1/8 해상도로 계산 후 확대
 

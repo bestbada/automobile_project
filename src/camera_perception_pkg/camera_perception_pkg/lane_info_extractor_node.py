@@ -58,9 +58,9 @@ class Yolov8InfoExtractor(Node):
         (h, w) = (lane2_edge_image.shape[0], lane2_edge_image.shape[1]) #(480, 640)
         dst_mat = [[round(w * 0.3), round(h * 0.0)], [round(w * 0.7), round(h * 0.0)], [round(w * 0.7), h], [round(w * 0.3), h]]
         # src_mat = [[238, 316],[402, 313], [501, 476], [155, 476]]  # 원본: Prius 카메라(640x480) 기준
-        # CLE53 전방 카메라(1024x576, 높이 0.595m, 15.2° 숙임, hfov 70.4°) 기준으로 재보정.
-        # 차로 중앙에서 양쪽 차선(±0.433m)을 지면 거리 2.5m(윗변)/0.85m(아랫변)로 투영한 사다리꼴
-        src_mat = [[390, 265], [634, 265], [834, 550], [190, 550]]
+        # CLE53 전방 카메라(1024x576, x 0.16, 높이 0.59m, 10° 숙임, hfov 70.4°) 기준으로 재보정.
+        # 차로 중앙에서 양쪽 차선(±0.433m)을 지면 거리 2.5m(윗변)/0.85m(아랫변)로 투영한 사다리꼴(아랫변은 화면 밖 → 검게 채워짐, 쓰는 행은 화면 안)
+        src_mat = [[390, 330], [634, 330], [846, 623], [178, 623]]
         
         lane2_bird_image = CPFL.bird_convert(lane2_edge_image, srcmat=src_mat, dstmat=dst_mat)
         roi_image = CPFL.roi_rectangle_below(lane2_bird_image, cutting_idx=300)

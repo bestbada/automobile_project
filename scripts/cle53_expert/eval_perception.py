@@ -8,7 +8,7 @@ import numpy as np, cv2
 HERE = os.path.dirname(os.path.abspath(__file__))
 CL = np.load(os.path.join(HERE, 'expert', 'lane2_center.npy'))
 # motion_planner_node와 같은 변환
-CAM_X, FAR, NEAR, H, CUT, PXM, CX = 0.24, 2.5, 0.85, 576, 300, 410 / 0.866, 512
+CAM_X, FAR, NEAR, H, CUT, PXM, CX = 0.16, 2.5, 0.85, 576, 300, 410 / 0.866, 512
 
 
 def roi_y_for(f):
