@@ -1,0 +1,243 @@
+"""맵 생성: 시드 하나 = 맵 하나(같은 시드는 항상 같은 맵).
+  make_track(seed)          학습·검증용 맵 (무작위 트랙 70% + 공식 트랙 변형 30%)
+  official_track('A'|'B')   평가용 공식 트랙 + 규정집 장애물 배치"""
+import os
+from functools import lru_cache
+
+import numpy as np
+from scipy.ndimage import gaussian_filter1d
+
+from sim2d.common import ROOT, load, swing
+from sim2d.track import Obstacle, StopLine, Track, normals, resample
+
+CFG = load('config/track.yaml')
+TRIES = 5000
+
+
+class Reject(Exception):
+    """조건에 안 맞는 맵 → 다시 뽑음"""
+
+
+def wrap_gap(a, b, length):
+    """닫힌 트랙 위 두 위치의 최단 거리"""
+    g = abs(a - b) % length
+    return min(g, length - g)
+
+
+# ---------- 트랙 모양 ----------
+
+def random_center(rng):
+    """무작위 다각형의 모서리를 원호로 깎은 닫힌 길(직선 + 원호)"""
+    c = CFG['random']
+    n = rng.integers(c['vertices'][0], c['vertices'][1] + 1)
+    th = (np.arange(n) + rng.uniform(-0.3, 0.3, n)) * 2 * np.pi / n
+    v = rng.uniform(*c['radius'], n)[:, None] * np.c_[np.cos(th), np.sin(th)]
+    e = np.roll(v, -1, 0) - v
+    edge = np.hypot(*e.T)
+    u = e / edge[:, None]
+    ui = np.roll(u, 1, 0)                                   # 들어오는 방향
+    turn = np.arctan2(ui[:, 0] * u[:, 1] - ui[:, 1] * u[:, 0], (ui * u).sum(1))
+    cut = rng.uniform(*c['corner_r'], n) * np.tan(np.abs(turn) / 2)   # 꼭짓점에서 원호 시작까지
+    if np.any(cut + np.roll(cut, -1) > edge):
+        raise Reject
+    pts = []
+    for i in range(n):
+        r = cut[i] / max(np.tan(abs(turn[i]) / 2), 1e-9)
+        sg = np.sign(turn[i])
+        p0 = v[i] - cut[i] * ui[i]
+        left = sg * np.array([-ui[i][1], ui[i][0]])
+        a = np.linspace(0, abs(turn[i]), max(3, int(r * abs(turn[i]) / CFG['road']['ds'])))[:, None]
+        pts.append(p0 + r * (np.sin(a) * ui[i] + (1 - np.cos(a)) * left))
+    return np.vstack(pts)
+
+
+@lru_cache
+def official_center():
+    """공식 트랙 중앙 점선 = 2차선 중심선을 반 차로 안쪽으로 옮긴 것(픽셀 계단은 평활화)"""
+    p = gaussian_filter1d(np.load(os.path.join(ROOT, CFG['official']['center'])), 4, axis=0, mode='wrap')
+    p = p + CFG['road']['lane_pitch'] / 2 * normals(p)[1]
+    return gaussian_filter1d(p, 4, axis=0, mode='wrap')
+
+
+def warp_official(rng):
+    """공식 트랙을 늘리고 좌우로 살짝 흔듦. 점 순서는 그대로라 정지선 위치를 따라갈 수 있다"""
+    p = official_center()
+    q = p * rng.uniform(*CFG['official']['scale'], 2)
+    ph = np.linspace(0, 2 * np.pi, len(p), endpoint=False)
+    amp = rng.uniform(0, CFG['official']['wobble'] / 2, 2)
+    w = sum(a * np.sin(k * ph + rng.uniform(0, 2 * np.pi)) for k, a in zip((2, 3), amp))
+    return q + w[:, None] * normals(q)[1]
+
+
+def check_shape(tr):
+    r = CFG['road']
+    if np.abs(tr.curv).max() > 1 / r['r_min'] * 1.05:        # 5% = 점 간격으로 잰 곡률의 오차
+        raise Reject
+    # 멀리 떨어진 구간끼리 겹치거나 붙지 않는지
+    p = tr.center[::4]
+    n = len(p)
+    ij = np.abs(np.subtract.outer(np.arange(n), np.arange(n)))
+    far = np.minimum(ij, n - ij) * 4 * tr.ds > 4.0
+    if np.hypot(*(p[:, None] - p).transpose(2, 0, 1))[far].min() < r['road_gap_min']:
+        raise Reject
+
+
+# ---------- 정지선 ----------
+
+def light(rng, s, states):
+    c = CFG['stop']
+    return StopLine(s, 'light', c['zone_len'], c['crosswalk_len'], states, rng.uniform(*c['green_delay']))
+
+
+def add_stops(rng, tr, kinds):
+    """정지선을 직선 구간에 추가. kinds: 'red' | 'green' | 'plain'(신호등 없음)"""
+    c = CFG['stop']
+    k = np.abs(tr.curv)
+    n_b, n_f = int(c['zone_len'] / tr.ds), int(c['crosswalk_len'] / tr.ds)
+    ok = np.max([np.roll(k, j) for j in range(-n_f, n_b + 1)], axis=0) < c['curv_max']
+    todo = list(kinds)
+    for s in rng.permutation(np.flatnonzero(ok) * tr.ds):
+        if all(wrap_gap(s, g, tr.length) >= c['gap'] for g in [x.s for x in tr.stops] + [tr.start_s]):
+            kind = todo.pop(0)
+            tr.stops.append(StopLine(float(s), 'plain') if kind == 'plain' else light(rng, float(s), (kind,)))
+            if not todo:
+                return
+    raise Reject
+
+
+# ---------- 장애물 ----------
+
+def car_shape(rng):
+    """무작위 차종의 외곽(+x 앞)"""
+    types = CFG['obstacle']['types']
+    kind = str(rng.choice(list(types)))
+    c = types[kind]
+    right = np.array(c['outline']) * [1, -0.5]
+    shape = np.vstack([right, right[::-1] * [1, -1]])
+    return kind, shape * [rng.uniform(*c['length']), rng.uniform(*c['width'])]
+
+
+def place(tr, s, lane, shape, dd=0.0, dyaw=0.0, kind='official'):
+    p, h = tr.xy(s, tr.lane_d(lane) + dd)
+    c, sn = np.cos(h + dyaw), np.sin(h + dyaw)
+    return Obstacle(float(s % tr.length), int(lane), shape @ np.array([[c, sn], [-sn, c]]) + p, kind)
+
+
+def s_range(tr, ob):
+    """장애물이 차지하는 [앞쪽 s, 뒤쪽 s] (ob.s 기준 상대값)"""
+    s = (tr.project(ob.poly)[0] - ob.s + tr.length / 2) % tr.length - tr.length / 2
+    return s.min(), s.max()
+
+
+def check_obstacles(tr):
+    """정지선·출발점 근처 금지, 앞뒤 간격, 옆으로 지나갈 폭"""
+    c, length = CFG['obstacle'], tr.length
+    obs = sorted(tr.obstacles, key=lambda o: o.s)
+    rng_s = [s_range(tr, o) for o in obs]
+    for i, (o, (lo, hi)) in enumerate(zip(obs, rng_s)):
+        nx = (i + 1) % len(obs)
+        # 나머지 연산은 중심 거리에만: 겹치면 빈 거리가 음수여야 한다
+        if len(obs) > 1 and (obs[nx].s - o.s) % length + rng_s[nx][0] - hi < c['gap']:
+            raise Reject
+        # 금지 구간 [a, b]와 장애물 [lo, hi]가 겹치는지
+        zones = [(t.s - t.zone_len - c['keep_out'], t.s + t.crosswalk_len + c['keep_out']) for t in tr.stops]
+        zones.append((tr.start_s - 1.5, tr.start_s + c['start_clear']))
+        if any((o.s + hi - a) % length < b - a + hi - lo for a, b in zones):
+            raise Reject
+        d = tr.project(o.poly)[1]
+        # 지나갈 차로의 커브에서 차 앞부분이 튀어나오는 만큼 폭이 더 필요
+        i = (np.arange(int((lo - 1) / tr.ds), int((hi + 0.5) / tr.ds)) + int(o.s / tr.ds)) % len(tr.curv)
+        k = np.abs(tr.curv[i] / (1 - tr.curv[i] * tr.lane_d(1 - o.lane))).max()
+        free = tr.lane_pitch - CFG['road']['line_width'] / 2 + (d.min() if o.lane == 0 else -d.max())
+        if free < c['pass_width'] + swing(k):
+            raise Reject
+
+
+def random_obstacles(rng, tr):
+    c = CFG['obstacle']
+    n = rng.integers(c['count'][0], c['count'][1] + 1)
+    while len(tr.obstacles) < n:
+        for _ in range(60):
+            yaw = np.radians(c['yaw_deg'])
+            kind, shape = car_shape(rng)
+            o = place(tr, rng.uniform(0, tr.length), rng.integers(2), shape,
+                      rng.uniform(-1, 1) * c['lateral'], rng.uniform(-yaw, yaw), kind)
+            tr.obstacles.append(o)
+            try:
+                check_obstacles(tr)
+                break
+            except Reject:
+                tr.obstacles.pop()
+        else:
+            raise Reject
+    tr.obstacles.sort(key=lambda o: (o.s - tr.start_s) % tr.length)
+
+
+# ---------- 맵 ----------
+
+def build(name, pts):
+    center, length, s = resample(pts, CFG['road']['ds'])
+    return Track(name, center, length, CFG['road']['lane_pitch']), s
+
+
+def build_official(name, pts, rng):
+    """M1 출발 → 신호등(초록) 통과 → 한 바퀴 → 같은 신호등(빨강)에서 정차 → 초록에 출발"""
+    c = CFG['official']
+    tr, s = build(name, pts)
+    ref = official_center()
+    at = lambda xy: float(s[((ref - xy) ** 2).sum(1).argmin()])
+    tr.start_s = at(c['start_xy'])
+    tr.stops = [light(rng, at(c['stop_xy']), ('green', 'red')), StopLine(at(c['plain_xy']), 'plain')]
+    tr.end_s = tr.start_s + tr.length + (tr.stops[0].s - tr.start_s) % tr.length + CFG['stop']['crosswalk_len'] + 1.0
+    return tr, at
+
+
+def official_obstacles(tr, at, layout, rng=None):
+    """규정집 배치. rng가 있으면 무작위 차종, 없으면 공식 크기 사각형"""
+    l, w = CFG['obstacle']['official_size']
+    box = np.array([[l, w], [-l, w], [-l, -w], [l, -w]]) / 2
+    ref, (_, nor) = official_center(), normals(official_center())
+    for xy in CFG['official']['layouts'][layout]:
+        i = ((ref - xy) ** 2).sum(1).argmin()
+        kind, shape = car_shape(rng) if rng else ('official', box)
+        tr.obstacles.append(place(tr, at(xy), 0 if (xy - ref[i]) @ nor[i] > 0 else 1, shape, kind=kind))
+
+
+def official_track(layout):
+    tr, at = build_official(f'official_{layout}', official_center(), np.random.default_rng(0))
+    official_obstacles(tr, at, layout)
+    return tr
+
+
+def make_track(seed):
+    rng = np.random.default_rng(seed)
+    is_random = rng.random() < CFG['random']['ratio']
+    need_s = rng.random() < CFG['random']['s_curve_ratio']
+    use_layout = rng.random() < CFG['official']['layout_ratio']
+    extra = [str(rng.choice(['red', 'green', 'plain']))] if rng.random() < CFG['stop']['extra_ratio'] else []
+    for _ in range(TRIES):
+        try:
+            if is_random:
+                tr, _ = build(f'random_{seed}', random_center(rng))
+                if not CFG['random']['length'][0] <= tr.length <= CFG['random']['length'][1]:
+                    continue
+                if need_s and tr.curv.min() > -0.15:
+                    continue
+                check_shape(tr)
+                tr.end_s = tr.length
+                add_stops(rng, tr, ['red', 'green', 'plain'] + extra)
+                random_obstacles(rng, tr)
+            else:
+                tr, at = build_official(f'variant_{seed}', warp_official(rng), rng)
+                check_shape(tr)
+                if use_layout:
+                    official_obstacles(tr, at, rng.choice(['A', 'B']), rng)
+                else:
+                    if extra:
+                        add_stops(rng, tr, extra)
+                    random_obstacles(rng, tr)
+                check_obstacles(tr)
+            return tr
+        except Reject:
+            pass
+    raise RuntimeError(f'시드 {seed}: {TRIES}번 시도해도 조건에 맞는 맵이 없음')

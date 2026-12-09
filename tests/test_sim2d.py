@@ -1,0 +1,228 @@
+"""2D 시뮬 시험. 실행(저장소 루트): PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest tests"""
+import copy
+
+import numpy as np
+import pytest
+
+from interfaces import GREEN, NONE, PATH_X, RED, DecisionOutput, PerceptionOutput, VehicleState
+from sim2d.common import CFG
+from sim2d.controller import Controller
+from sim2d.env import Mission1Env
+from sim2d.fake_perception import FakePerception
+from sim2d.judge import clearance
+from sim2d.track import StopLine
+from sim2d.trackgen import make_track, official_track, place
+from sim2d.vehicle import Vehicle, base_params
+
+BOX = np.array([[.5, .25], [-.5, .25], [-.5, -.25], [.5, -.25]])
+
+
+def clean(seed=0, obstacles=False, stops=True):
+    t = copy.deepcopy(make_track(seed))
+    if not obstacles:
+        t.obstacles = []
+    if not stops:
+        t.stops = []
+    return t
+
+
+def follow(env, lane, v=1.2, stop_at=0.2, **kw):
+    """시험용 운전: 지도를 보고 차로 중앙을 따라가고 빨간불에 선다(정답 운전사 아님)"""
+    tr = env.track
+    while not env.judge.result:
+        st = env.vehicle.state
+        (s,), (d,) = tr.project([[st.x, st.y]])
+        a = np.linspace(0, 4, 60)
+        dd = (d - tr.lane_d(lane)) * (1 + np.cos(np.pi * np.minimum(a / 2.8, 1))) / 2      # 2.8m에 걸쳐 합류
+        p = st.to_body(tr.xy(s + a, tr.lane_d(lane) + dd)[0])
+        vt = v
+        nxt = env.judge.next_stop()
+        if nxt and nxt[1] == RED:
+            vt = min(v, np.sqrt(max(0.0, 1.0 * (nxt[0] - stop_at))))
+        env.step(DecisionOutput(np.interp(PATH_X, p[:, 0], p[:, 1]).astype(np.float32), vt))
+    return env
+
+
+def on_track(tr, s, lane=1, yaw=0.0):
+    p, h = tr.xy(s, tr.lane_d(lane))
+    return VehicleState(p[0], p[1], h + yaw)
+
+
+def test_interfaces_roundtrip():
+    o = PerceptionOutput(stopline_exists=1, stopline_dist=0.5, light_state=RED)
+    o.lane_y[1, 3], o.occ_grid[2, 5] = 0.25, 1
+    b = PerceptionOutput.from_array(o.to_array())
+    assert b.light_state == RED and b.lane_y[1, 3] == 0.25 and b.occ_grid[2, 5] == 1 and b.stopline_dist == 0.5
+    st = VehicleState(1, 2, 0.7)
+    assert np.allclose(st.to_body(st.to_world([[3, -1]])), [[3, -1]])
+    assert np.allclose(VehicleState(0, 0, np.pi / 2).to_body([[0, 1]]), [[1, 0]])
+
+
+def test_vehicle_circle():
+    v = Vehicle(0, 0, 0)
+    v.p.update(slip_enable=False, cmd_delay=0.0, motor_tau=0.0, steer_rate=0.0, understeer_k=0.0)
+    v.command(-7, 51)
+    pts = []
+    for _ in range(2000):
+        v.step()
+        pts.append(v.pose[:2])
+    r = 0.59 / np.tan(0.45)              # 뒷축 중심 회전 반지름, 왼쪽(+y)이 중심
+    assert np.allclose(np.hypot(*(np.array(pts) - [0, r]).T), r, atol=0.01)
+
+
+def test_vehicle_slip_mode_and_delay():
+    v = Vehicle(0, 0, 0)
+    v.p.update(slip_enable=True, motor_tau=0.15, cmd_delay=0.1)
+    v.command(0, 80)
+    for _ in range(9):
+        v.step()
+    assert v.state.v == 0                # 지연 동안 정지
+    for _ in range(200):
+        v.step()
+    assert v.state.v > 0.3 and abs(v.pose[1]) < 1e-6
+
+
+def test_controller_sign_and_speed():
+    c = Controller(CFG['vehicle'], CFG['controller'], base_params(), 0.1)
+    f = lambda y, v=1.0: c(DecisionOutput(np.full(10, y, np.float32), v))
+    assert f(0.0)[0] == 0 and f(0.3)[0] < 0 < f(-0.3)[0]
+    assert f(0.0)[1] == 51 and f(0.0, 0.0)[1] == 0 and f(0.0, 9.0)[1] == 76      # v_max 1.5에서 잘림
+
+
+def test_controller_brakes_in_slip_mode():
+    for k in (0.9, 1.0, 1.1):                            # 실제 차가 제어기 생각보다 느리거나 빨라도
+        p = base_params(True)
+        c = Controller(CFG['vehicle'], CFG['controller'], base_params(True), 0.1)
+        p['speed_table_mps'] = [v * k for v in p['speed_table_mps']]
+        car = Vehicle(0, 0, 0, p)
+
+        def drive(v, secs):
+            out = []
+            for _ in range(int(secs * 10)):
+                out.append(c(DecisionOutput(np.zeros(10, np.float32), v))[1])
+                car.command(0, out[-1])
+                for _ in range(10):
+                    car.step()
+            return out
+        drive(1.5, 5)
+        assert abs(car.state.v - 1.5 * k) < 0.2
+        x = car.pose[0]
+        pwm = drive(0.0, 3)
+        assert min(pwm) < 0 and pwm[-1] == 0 and abs(car.state.v) < 0.02
+        assert 0.5 < car.pose[0] - x < 1.8               # PWM 0으로 굴리기만 하면 약 4m
+
+
+@pytest.mark.parametrize('lane', [0, 1])
+def test_lane_follow_finishes(lane):
+    for seed in range(6):
+        tr = clean(seed)
+        env = Mission1Env()
+        env.reset(seed, tr)
+        follow(env, lane)
+        names = [e[1] for e in env.judge.events]
+        assert env.judge.result == 'finish', (tr.name, env.judge.events)
+        assert 'stop_ok' in names and 'depart' in names
+        log = np.array(env.log)
+        s, d = tr.project(log[:, 1:3])
+        far = ((s - tr.start_s) % tr.length > 10) & ((s - tr.start_s) % tr.length < tr.length - 1)   # 출발·합류 구간 제외
+        assert np.abs(d - tr.lane_d(lane))[far].max() < 0.12, tr.name
+
+
+def test_judge_failures():
+    tr = clean(0, stops=False)
+    env = Mission1Env()
+    env.reset(0, tr)
+    while not env.judge.result:
+        env.step(DecisionOutput(np.full(10, -1.0, np.float32), 1.0))
+    assert env.judge.result == 'off_road'
+    env.reset(0, tr)
+    while not env.judge.result:
+        env.step(DecisionOutput())
+    assert env.judge.result == 'stuck' and abs(env.judge.t - 5) < 0.2
+    env.reset(0, clean(0))
+    follow(env, 1, stop_at=-9.0)
+    assert env.judge.result == 'red_run'
+    tr = clean(0, stops=False)
+    tr.obstacles = [place(tr, 6.0, 1, BOX)]
+    env.reset(0, tr)
+    follow(env, 1)
+    assert env.judge.result in ('collision', 'too_close')
+
+
+def test_official_light_green_then_red():
+    tr = official_track('A')
+    tr.obstacles = []
+    env = Mission1Env()
+    env.reset(0, tr, noise=False)
+    assert env.judge.next_stop()[1] == GREEN
+    follow(env, 0)
+    names = [e[1] for e in env.judge.events]
+    assert env.judge.result == 'finish' and names.count('green') == 1 and 'stop_ok' in names
+    assert env.judge.progress > tr.length
+
+
+def test_clearance():
+    st = VehicleState(0, 0, 0)
+    assert clearance(st, BOX) == 0.0
+    assert abs(clearance(st, BOX + [1.81, 0]) - 0.5) < 1e-6
+    assert abs(clearance(st, BOX + [0.3, 0.8]) - 0.3) < 1e-6
+    assert clearance(st, BOX * 0.1 + [0.3, 0.0]) == 0.0            # 차체 안에 쏙 들어감
+    assert clearance(st, BOX * 5 + [0.3, 0.0]) == 0.0              # 차를 통째로 덮음
+
+
+def test_perception_lanes():
+    tr = clean(2)
+    fp = FakePerception(tr, np.random.default_rng(0), noise=False)
+    k = np.abs(tr.curv)
+    s = np.argmin(np.convolve(np.r_[k, k], np.ones(120), 'valid')[:len(k)]) * tr.ds      # 가장 곧은 6m
+    for lane, want in ((1, (1.29, .43, -.43)), (0, (.43, -.43, -1.29))):
+        o = fp.observe(on_track(tr, s, lane), None, 0.0)
+        for i, y in enumerate(want):
+            v = o.lane_vis[i] > 0
+            assert v.any() and np.abs(o.lane_y[i][v] - y).max() < 0.12
+    assert list(o.lane_type) == [0, 1, 0] and o.stopline_exists == 0 and o.occ_grid.sum() == 0
+
+
+def grid_xy(g):
+    i = np.argwhere(g > 0)
+    return i * 0.05 + [-0.975, -1.475]
+
+
+def test_perception_obstacles():
+    tr = clean(0, stops=False)
+    tr.obstacles = [place(tr, 10.0, 1, BOX)]
+    see = lambda s, lane=1: FakePerception(tr, np.random.default_rng(0), False).observe(on_track(tr, s, lane), None, 0.0).occ_grid
+    p = grid_xy(see(7.5))                                # 앞 2.5m: 뒷면(2.0m)만 보임
+    assert len(p) > 3 and abs(p[:, 0].min() - 2.0) < 0.15 and p[:, 0].max() < 2.4
+    assert see(4.0).sum() == 0                           # 격자 밖
+    assert grid_xy(see(9.7, 0))[:, 1].max() < 0          # 안쪽 차로에서 나란히: 오른쪽에 있음
+    # 지나친 뒤: 기억하는 동안은 남고, 시간이 지나면 사라짐(뒤 초음파에 안 잡히는 위치)
+    fp = FakePerception(tr, np.random.default_rng(0), False)
+    fp.observe(on_track(tr, 9.3, 0), None, 0.0)
+    st = on_track(tr, 10.6, 0)
+    a = fp.observe(st, None, 1.0).occ_grid.sum()
+    fp2 = FakePerception(tr, np.random.default_rng(0), False)
+    b = fp2.observe(st, None, 1.0).occ_grid.sum()
+    assert a > b and abs(fp.observe(st, None, 9.0).occ_grid.sum() - b) < 1
+
+
+def test_perception_stop_and_light():
+    tr = clean(0)
+    fp = FakePerception(tr, np.random.default_rng(0), noise=False)
+    st = on_track(tr, 5.0)
+    o = fp.observe(st, (3.32, RED), 0.0)
+    assert o.stopline_exists and abs(o.stopline_dist - 3.32) < 1e-6 and o.light_state == NONE
+    assert fp.observe(st, (1.5, RED), 0.1).light_state == RED
+    o = fp.observe(st, (0.1, RED), 8.0)                  # 화면 밖으로 사라진 뒤 오래 서 있어도 거리 유지
+    assert o.stopline_exists and abs(o.stopline_dist - 0.1) < 1e-6
+    assert fp.observe(st, (0.1, GREEN), 8.5).light_state == GREEN
+    assert fp.observe(st, (6.0, RED), 9.0).stopline_exists == 0
+
+
+def test_same_seed_same_run():
+    runs = []
+    for _ in range(2):
+        env = Mission1Env()
+        env.reset(3, clean(3))
+        runs.append(np.array(follow(env, 0).log))
+    assert np.array_equal(*runs)

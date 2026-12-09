@@ -1,0 +1,96 @@
+"""미션 1 정답 운전사: 안쪽 차로 우선, 장애물 회피, 빨간불 정지, 커브 감속.
+
+기억이 없다(같은 입력 → 같은 출력). 그래서 DAgger에서 어느 상태든 정답을 물어볼 수 있다.
+장애물·신호등은 센서로 보이는 것만 안다. 지도(차선)는 정확히 안다."""
+import numpy as np
+
+from interfaces import DRIVE, GRID_X, GRID_Y, PATH_X, RED, STOP, DecisionOutput
+from sim2d.common import CFG, load, swing
+from sim2d.fake_perception import P, raycast_owner
+from sim2d.trackgen import CFG as TRACK_CFG
+
+E, SPEC = load('config/expert.yaml'), CFG['vehicle']
+HALF, FRONT, REAR = SPEC['width'] / 2, SPEC['front'], SPEC['rear']
+A = np.linspace(0, 4.0, 81)              # 앞으로 볼 거리
+
+
+def known_obstacles(state, track):
+    """지금 센서에 잡히는 장애물 + 바로 옆·뒤의 장애물(인지부가 기억하는 범위)"""
+    obs = [(o, state.to_body(o.poly)) for o in track.obstacles]
+    obs = [(o, p) for o, p in obs if np.hypot(*p.mean(0)) < 6.0]
+    if not obs:
+        return []
+    hit = raycast_owner([p for _, p in obs])
+    out = []
+    for k, (o, p) in enumerate(obs):
+        box = (p[:, 0] > GRID_X[0]) & (p[:, 0] < GRID_X[1]) & (np.abs(p[:, 1]) < GRID_Y[1])
+        if box.any() and (k in hit or p[:, 0].min() < 1.0):
+            out.append(o)
+    return out
+
+
+def relative(track, s0, poly):
+    """장애물의 [시작, 끝] 거리(뒷축 기준, 앞이 +)와 [최소, 최대] d"""
+    s, d = track.project(poly)
+    r = (s - s0 + track.length / 2) % track.length - track.length / 2
+    return r.min(), r.max(), d.min(), d.max()
+
+
+def lane_target(track, s, lane, obstacles):
+    """차로 안에서 달릴 d: 커브에서는 차체가 쓸고 가는 폭을 가운데로, 옆에 장애물이 있으면 비켜서"""
+    k = track.curv[int(s % track.length / track.ds) % len(track.curv)]
+    k /= 1 - k * track.lane_d(lane)
+    sw = swing(k)
+    d = track.lane_d(lane) + np.sign(k) * sw / 2
+    out_l, out_r = (sw, 0.0) if k < 0 else (0.0, sw)     # 왼쪽·오른쪽으로 더 튀어나오는 길이
+    for _, _, lo, hi in obstacles:
+        if lane == 0 and lo + hi < 0:
+            d = max(d, hi + HALF + out_r + E['side_gap'])
+        if lane == 1 and lo + hi > 0:
+            d = min(d, lo - HALF - out_l - E['side_gap'])
+    edge = track.lane_pitch - TRACK_CFG['road']['line_width'] / 2 - HALF - E['line_gap']
+    return float(np.clip(d, -edge + out_r, edge - out_l))
+
+
+def expert(state, track, nxt):
+    """nxt = (차 앞 끝 → 다음 정지선 거리, 신호) 또는 None"""
+    (s0,), (d0,) = track.project([[state.x, state.y]])
+    _, h = track.xy(s0)
+    psi = (state.yaw - h + np.pi) % (2 * np.pi) - np.pi
+    slope = np.tan(np.clip(psi, -0.9, 0.9)) * (1 - track.curv[int(s0 / track.ds) % len(track.curv)] * d0)
+
+    # 차로 고르기: 아직 다 지나치지 않은 장애물이 막는 거리(안 막히면 무한대)가 먼 쪽, 같으면 안쪽
+    obs = [relative(track, s0, o.poly) for o in known_obstacles(state, track)]
+    obs = [o for o in obs if o[1] > REAR - E['pass_gap']]
+    block = [min((o[0] for o in obs if (o[2] + o[3] > 0) == (lane == 0)), default=np.inf) for lane in (0, 1)]
+    lane = 0 if block[0] >= block[1] else 1
+
+    # 목표 d까지 3차 곡선. 지금 위치·방향에서 출발하므로 매번 다시 계산해도 같은 길로 이어진다
+    near = [o for o in obs if o[0] < FRONT + 1.0]
+    target = lane_target(track, s0 + 0.5, lane, near)
+    gap = d0 - target
+    length = max(E['merge_min'], np.sqrt(6 * abs(gap) / E['kappa_add']))
+    ahead = block[1 - lane] - FRONT - 0.1        # 피하려는 장애물까지 차 앞 끝이 남은 거리
+    if 0 < ahead < length:
+        length = max(E['merge_min'], ahead)
+    u = np.minimum(A / length, 1.0)
+    d = target + gap * (1 - 3 * u**2 + 2 * u**3) + slope * length * u * (1 - u)**2
+    p = state.to_body(track.xy(s0 + A, d)[0])
+    n = int(np.argmax(np.r_[np.diff(p[:, 0]) <= 0, True])) + 1       # x가 늘어나는 구간까지만
+    path = np.interp(PATH_X, p[:n, 0], p[:n, 1]).astype(np.float32)
+
+    # 속도: 앞쪽 커브와 차로 변경의 곡률에 맞춰 미리 감속
+    k = track.curv[((s0 + A) / track.ds).astype(int) % len(track.curv)]
+    k = np.abs(k / (1 - k * d)) + np.where(A < length, abs(6 * gap / length**2) / 2, 0.0)
+    v = np.sqrt(E['a_lat'] / np.maximum(k, 1e-3))
+    see = A <= PATH_X[-1]
+    v = float(np.clip(np.sqrt(v[see]**2 + 2 * E['a_dec'] * A[see]).min(), E['v_min'], SPEC['v_max']))
+    # 두 차로가 다 막혔으면 그 앞에 정지
+    if abs(block[0] - block[1]) < 1.0 and np.isfinite(block).all():
+        v = min(v, np.sqrt(2 * E['a_dec'] * max(0.0, min(block) - FRONT - 0.4)))
+    mode = DRIVE
+    if nxt and nxt[1] == RED and nxt[0] < P['light_range']:
+        mode = STOP
+        left = nxt[0] - E['stop_dist']
+        v = min(v, float(np.sqrt(2 * E['a_stop'] * left))) if left > 0.02 else 0.0
+    return DecisionOutput(path, v, mode)

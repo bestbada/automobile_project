@@ -1,0 +1,152 @@
+"""가짜 인지부: 지도와 차 위치로 PerceptionOutput을 만든다. 센서로 보이는 것만, 노이즈를 섞어서."""
+import numpy as np
+
+from interfaces import CELL, GRID_SHAPE, GRID_X, GRID_Y, LANE_X, NONE, PerceptionOutput
+from sim2d.common import CFG
+
+P = CFG['perception']
+FRONT = CFG['vehicle']['front']
+
+
+def build_rays():
+    """(시작점, 방향, 센서 번호) 차량 좌표. 센서 0 = 라이다, 1 = 카메라, 2~ = 초음파"""
+    li, cam = P['lidar'], P['camera']
+    a0 = np.radians(np.arange(-180, 180))
+    a1 = np.linspace(-cam['hfov'] / 2, cam['hfov'] / 2, 71)
+    org = [np.tile([li['x'], 0.0], (len(a0), 1)), np.tile([cam['x'], 0.0], (len(a1), 1))]
+    ang, idx = [a0, a1], [np.zeros(len(a0), int), np.ones(len(a1), int)]
+    for k, (x, y, h) in enumerate(P['ultrasonic']):
+        a = h + np.linspace(-P['ultrasonic_cone'], P['ultrasonic_cone'], 5)
+        org.append(np.tile([x, y], (5, 1)))
+        ang.append(a)
+        idx.append(np.full(5, 2 + k))
+    ang = np.concatenate(ang)
+    return np.vstack(org), np.c_[np.cos(ang), np.sin(ang)], np.concatenate(idx), ang
+
+
+ORG, DIR, SENSOR, ANG = build_rays()
+
+
+def raycast_owner(polys):
+    """센서에 실제로 잡히는 다각형 번호들(노이즈 없음)"""
+    dist, edge = raycast(polys, True)
+    near = np.isfinite(dist)
+    ok = near & visible(np.where(near, dist, 99.0))
+    return set(np.repeat(np.arange(len(polys)), [len(p) for p in polys])[edge[ok]])
+
+
+def raycast(polys, with_edge=False):
+    """광선마다 가장 가까운 다각형 변까지 거리(없으면 inf)"""
+    a = np.vstack(polys)
+    e = np.vstack([np.roll(p, -1, 0) - p for p in polys])
+    w = a[None] - ORG[:, None]
+    cross = lambda u, v: u[..., 0] * v[..., 1] - u[..., 1] * v[..., 0]
+    den = cross(DIR[:, None], e[None])
+    with np.errstate(divide='ignore', invalid='ignore'):
+        t, u = cross(w, e[None]) / den, cross(w, DIR[:, None]) / den
+    t = np.where((t > 0) & (u >= 0) & (u <= 1), t, np.inf)
+    return (t.min(1), t.argmin(1)) if with_edge else t.min(1)
+
+
+def visible(dist):
+    """센서별로 실제 감지되는 광선"""
+    li, cam = P['lidar'], P['camera']
+    h = P['obstacle_height']
+    # 기울어진 라이다: 빛 높이가 바닥~장애물 높이 사이여야 맞음. 뒤쪽은 차체에 가림
+    z = li['z'] - dist * np.sin(li['pitch']) * DIR[:, 0]
+    ok = (SENSOR == 0) & (np.abs(ANG) < li['fov']) & (dist > li['range'][0]) & (dist < li['range'][1]) & (z > 0) & (z < h)
+    # 카메라: 장애물 바닥이 화면에 들어오는 거리까지
+    ok |= (SENSOR == 1) & (cam['x'] + dist * DIR[:, 0] < cam['floor'][1])
+    return ok | ((SENSOR >= 2) & (dist > P['ultrasonic_range'][0]) & (dist < P['ultrasonic_range'][1]))
+
+
+class FakePerception:
+    def __init__(self, track, rng, noise=True):
+        self.tr, self.rng, self.k = track, rng, float(noise)
+        self.mem = np.zeros((0, 3))      # 본 장애물 점: 월드 x, y, 본 시각
+        self.stop = None                 # 화면에서 사라진 정지선 추적: [다음 정지선 거리, 오차]
+        self.light = [NONE, NONE, 0.0]   # 내보내는 값, 바뀔 값, 바뀔 시각
+
+    def obstacle_points(self, state):
+        polys = [state.to_body(o.poly) for o in self.tr.obstacles]
+        polys = [p for p in polys if np.hypot(*p.mean(0)) < 6.0]
+        if not polys:
+            return np.zeros((0, 2))
+        dist = raycast(polys)
+        near = np.isfinite(dist)
+        dist = np.where(near, dist, 99.0)
+        ok = near & visible(dist)
+        # 초음파는 원뿔 안에서 가장 가까운 거리 하나만 알고, 방향은 가운데로 본다
+        ang, use = ANG.copy(), ok & (SENSOR < 2)
+        for k, (_, _, h) in enumerate(P['ultrasonic']):
+            i = np.flatnonzero((SENSOR == 2 + k) & ok)
+            if len(i):
+                j = i[dist[i].argmin()]
+                use[j], ang[j] = True, h
+        sd = np.where(SENSOR == 0, P['lidar']['noise'], np.where(SENSOR == 1, P['camera_noise'], P['ultrasonic_noise']))
+        d = dist + self.k * self.rng.normal(size=len(dist)) * sd
+        return (ORG + d[:, None] * np.c_[np.cos(ang), np.sin(ang)])[use]
+
+    def occupancy(self, state, t):
+        pts = state.to_world(self.obstacle_points(state))
+        self.mem = np.vstack([self.mem[self.mem[:, 2] > t - P['memory']], np.c_[pts, np.full(len(pts), t)]])
+        g = np.zeros(GRID_SHAPE, np.float32)
+        p = state.to_body(self.mem[:, :2])
+        i = np.floor((p - [GRID_X[0], GRID_Y[0]]) / CELL).astype(int)
+        i = i[((i >= 0) & (i < GRID_SHAPE)).all(1)]
+        g[i[:, 0], i[:, 1]] = 1.0
+        if self.k:
+            r = self.rng.random(GRID_SHAPE)
+            g[(g > 0) & (r < P['grid_miss'])] = 0.0
+            g[r > 1 - P['grid_false']] = 1.0
+        return g
+
+    def lanes(self, out, state):
+        tr, n, cam = self.tr, P['lane_noise'], P['camera']
+        s0 = tr.project([[state.x, state.y]])[0][0]
+        idx = (int(s0 / tr.ds) + np.arange(0, int(7.0 / tr.ds))) % len(tr.center)
+        depth = (LANE_X - cam['x']) * np.cos(cam['pitch']) + cam['z'] * np.sin(cam['pitch'])
+        for k, d in enumerate((tr.lane_pitch, 0.0, -tr.lane_pitch)):
+            p = state.to_body(tr.center[idx] + d * tr.nor[idx])
+            x, y = p[:, 0], p[:, 1]
+            hit = (x[:-1, None] <= LANE_X) & (x[1:, None] > LANE_X)     # 차 앞으로 처음 지나는 곳
+            i = hit.argmax(0)
+            f = (LANE_X - x[i]) / np.where(hit.any(0), x[i + 1] - x[i], 1.0)
+            ly = y[i] + f * (y[i + 1] - y[i])
+            vis = hit.any(0) & (np.abs(ly) < depth * np.tan(cam['hfov'] / 2))
+            if self.k:
+                ly = ly + self.rng.normal(0, n['line']) + self.rng.normal(0, n['point'], len(ly))
+                vis &= (self.rng.random(len(ly)) > n['drop_point']) & (self.rng.random() > n['drop_line'])
+            out.lane_vis[k], out.lane_y[k] = vis, np.where(vis, ly, 0.0)
+            out.lane_type[k] = float((k == 1) != (self.k > 0 and self.rng.random() < n['type_error']))
+
+    def stopline(self, out, nxt, t):
+        """nxt = (정지선까지 거리, 신호) 또는 None"""
+        near, far = (v - FRONT for v in P['camera']['floor'])
+        true_light = NONE
+        if nxt and nxt[0] < far:
+            d = nxt[0]
+            if d >= near or self.stop is None:
+                # 화면에 보이는 동안은 매번 새로 측정. 사라진 뒤(d < near)는 마지막 오차에 이동 거리 오차를 더한다
+                err = self.k * self.rng.normal(0, P['stop_noise'])
+                drift = self.k * self.rng.normal(0, P['stop_drift'])
+                self.stop = (err, drift)
+            out.stopline_exists = 1
+            out.stopline_dist = d + self.stop[0] + self.stop[1] * max(0.0, near - d)
+            if d < P['light_range']:
+                true_light = nxt[1]
+        else:
+            self.stop = None
+        if true_light != self.light[1]:
+            self.light[1:] = [true_light, t + self.k * self.rng.uniform(*P['light_delay'])]
+        if t >= self.light[2]:
+            self.light[0] = self.light[1]
+        out.light_state = int(self.light[0])
+
+    def observe(self, state, nxt, t):
+        out = PerceptionOutput()
+        self.lanes(out, state)
+        self.stopline(out, nxt, t)
+        out.occ_grid = self.occupancy(state, t)
+        out.conf[:] = [out.lane_vis.mean(), out.stopline_exists, out.light_state != NONE, 1.0]
+        return out
