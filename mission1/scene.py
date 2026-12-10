@@ -1,0 +1,267 @@
+"""인지부 학습용 Gazebo 장면: 공식 트랙 위에 장애물·신호등·정지선을 무작위로 놓는다(시드 하나 = 장면 하나).
+장면은 JSON으로 저장할 수 있는 dict. 정답(labels.py)은 이 dict만 보고 계산한다."""
+import numpy as np
+# ↑ 수학 도구 numpy를 np라는 짧은 이름으로 가져온다. 난수 생성과 배열(숫자 묶음) 계산에 쓴다.
+
+from maps.trackgen import TRIES, Reject, add_stops, build_official, official_center, random_obstacles
+# ↑ 맵 생성 파일에서 도구를 가져온다: 재시도 횟수(TRIES), '이 맵은 안 됨' 신호(Reject), 정지선 추가,
+# ↑ 공식 트랙 만들기, 공식 중앙선, 무작위 장애물 배치.
+from maps.track import Obstacle, StopLine
+# ↑ 장애물·정지선을 담는 양식(자료형)을 가져온다. scene_track에서 저장된 표를 이 양식으로 되살린다.
+
+# [수정 2026-12-10] 이유: 초록불을 (0.2, 1.0, 0.4)로 했더니 사진에서 하늘색으로 보였다 → 더 진한 초록으로 바꿈
+LAMP = {'red': (1.0, 0.1, 0.1), 'yellow': (1.0, 0.8, 0.1), 'green': (0.02, 0.8, 0.15)}
+# ↑ 신호등 불 색깔표: 빨강·노랑·초록의 (R, G, B) 값(각 0~1). 켜졌을 때의 색이다.
+
+
+# ■ 역할: 장면 하나를 통째로 만든다. 시드(난수 시작 번호)가 같으면 항상 같은 장면이 나온다.
+#   공식 트랙 위에 정지선·신호등 상태·장애물을 무작위로 정해 JSON으로 저장 가능한 표(dict)로 돌려준다.
+def make_scene(seed):
+    # ↑ 시드 번호 하나를 받아 장면을 만든다.
+    rng = np.random.default_rng([seed, 7])
+    # ↑ 난수 생성기(주사위 굴리는 기계)를 만든다. [seed, 7]이 시작 설정이라 같은 시드면 같은 장면이 나온다.
+    # ↑ 7은 다른 용도의 난수와 구분하려고 붙인 값으로 보이며 임의로 정한 값이다.
+    for _ in range(TRIES):
+        # ↑ 조건에 맞는 장면이 나올 때까지 최대 TRIES(5000)번 다시 시도한다. _는 번호를 쓰지 않는다는 표시.
+        try:
+            # ↑ 아래 과정에서 '이 장면은 안 된다(Reject)'가 나올 수 있으므로 일단 시도해 본다.
+            tr, _ = build_official(f'scene_{seed}', official_center(), rng)
+            # ↑ 공식 대회 트랙 지도 tr을 만든다. 함께 나오는 두 번째 결과는 쓰지 않아서 _로 받는다.
+            # ↑ 이 트랙에는 신호등 정지선 1개, 신호등 없는 정지선 1개, 출발선이 이미 들어 있다.
+            # 텍스처에 그려진 정지선 2곳(횡단보도 앞, T1 출발선) + 절반은 선을 하나 더 그림
+            if rng.random() < 0.5:
+                # ↑ 0~1 사이 난수가 0.5보다 작으면, 즉 50% 확률로 아래를 실행한다.
+                add_stops(rng, tr, ['plain'])
+                # ↑ 직선 구간에 신호등 없는 정지선을 하나 더 추가한다. 이 선은 바닥 그림에 없어서 나중에 흰 선으로 새로 그린다.
+            n_paint = 2                                        # 앞의 2개는 이미 바닥에 그려져 있음
+            # ↑ 바닥 그림에 이미 그려진 정지선 개수. tr.stops 목록의 앞 2개가 그것이고 나머지는 새로 그려야 한다.
+            # [수정 2026-12-10] 이유: 실제 대회에서 규정집(A·B 배치)과 다른 곳에 장애물이 놓일 수 있다(사용자 요청)
+            #   → 30%는 규정집 자리에 놓던 것을 없애고, 항상 무작위 위치에 놓도록 바꿈
+            random_obstacles(rng, tr)
+            # ↑ 트랙 아무 데나 장애물을 무작위로 놓는다(개수·위치·차로·방향 무작위). 차가 지나갈 폭이 있는지도 자동으로 검사한다.
+            break
+            # ↑ 장면 만들기에 성공했으므로 재시도 반복을 끝낸다.
+        except Reject:
+            # ↑ 위에서 Reject(조건 불만족)가 났으면 이 줄 아래를 실행한다.
+            pass
+            # ↑ 아무것도 하지 않고 반복의 처음으로 돌아가 처음부터 다시 뽑는다.
+    else:
+        # ↑ for문의 else: 반복이 break 없이 끝까지 돈 경우(5000번 모두 실패)에만 실행된다.
+        raise RuntimeError(f'시드 {seed}: 장면을 만들지 못함')
+        # ↑ 장면을 못 만들었다는 오류 메시지를 내고 프로그램을 멈춘다.
+
+    stops = []
+    # ↑ 정지선별 정보를 담을 빈 목록을 만든다.
+    for i, st in enumerate(tr.stops):
+        # ↑ 트랙의 정지선을 하나씩 꺼낸다. i는 몇 번째인지(0부터), st는 그 정지선 정보다.
+        state = str(rng.choice(['red', 'green', 'yellow', 'none'], p=[.35, .35, .1, .2] if i == 0 else [.25, .25, .1, .4]))
+        # ↑ 신호등 상태를 무작위로 고른다: 빨강·초록·노랑·신호등 없음. 확률은 첫 정지선 35/35/10/20%, 나머지 25/25/10/40%.
+        # [수정 2026-12-10] 이유: 규정집에는 노란불 이야기가 없지만, 혹시 켜지면 정지하도록(사용자 결정) 노란불 10%를 넣음
+        # ↑ 이 확률들은 임의로 정한 값이다. str()는 숫자 배열 원소를 일반 글자로 바꾼다.
+        # 신호등 높이·거리·불 순서는 실물을 모르므로 섞는다(사진 추정 75~98cm, 정지선 뒤 1.4m)
+        z, back, flip = rng.uniform(.70, 1.05), rng.uniform(1.2, 2.0), bool(rng.random() < .5)
+        # ↑ z=신호등 높이 0.70~1.05m, back=정지선에서 더 간 거리 1.2~2.0m, flip=불 순서를 좌우로 뒤집을지(50%)를
+        # ↑ 각각 무작위로 정한다.
+        p, h = tr.xy(st.s + back, 0.0)
+        # ↑ 정지선에서 back만큼 더 진행한 중앙선 위 지점의 월드 좌표 p와 도로 방향 h(라디안)를 구한다. 0.0은 좌우 치우침 없음.
+        stops.append(dict(s=float(st.s), painted=i < n_paint, state=state, zone_len=st.zone_len,
+        # ↑ 정지선 하나의 정보를 목록에 추가한다: 위치 s, 바닥에 그려져 있는지(painted), 신호 상태, 정차구역 길이.
+                          crosswalk_len=st.crosswalk_len, x=float(p[0]), y=float(p[1]), z=float(z), yaw=float(h), flip=flip))
+                          # ↑ 횡단보도 길이, 신호등의 월드 위치 x·y, 높이 z, 방향 yaw, 좌우 뒤집힘을 이어서 담는다.
+                          # ↑ float()는 JSON 저장이 되도록 일반 숫자로 바꾸는 것이다.
+    obstacles = [dict(s=o.s, lane=o.lane, kind=o.kind, poly=o.poly.tolist(), height=float(rng.uniform(.30, .50)),
+    # ↑ 장애물마다 정보 표를 만든다: 위치 s, 차로, 종류, 외곽 꼭짓점(배열을 목록으로 변환), 높이 0.30~0.50m 무작위.
+                      color=rng.uniform(.03, .9, 3).tolist(), mesh=bool(rng.random() < .5)) for o in tr.obstacles]
+                      # ↑ 색(R·G·B 각각 0.03~0.9 무작위), 3D 차체 모형 사용 여부(50%)를 담고 트랙의 모든 장애물에 대해 반복한다.
+    return dict(seed=seed, stops=stops, obstacles=obstacles)
+    # ↑ 시드·정지선 목록·장애물 목록을 묶어 장면으로 돌려준다.
+
+
+# ■ 역할: make_scene이 만든 장면 표를 다시 '트랙 지도' 객체로 되살린다.
+#   정답 계산(labels.py)과 사진 위치 뽑기(capture.py)가 이 지도를 쓴다.
+def scene_track(scene):
+    # ↑ 장면 표 하나를 받는다.
+    """장면 dict → Track"""
+    tr, _ = build_official(f"scene_{scene['seed']}", official_center(), np.random.default_rng(0))
+    # ↑ 장면을 만들 때와 같은 공식 트랙 지도를 다시 만든다. 난수 0은 정지선 세부값에만 쓰이고 아래서 덮어쓴다.
+    # ↑ _는 쓰지 않는 반환값(at 함수)이다.
+    tr.stops = [StopLine(t['s'], 'plain' if t['state'] == 'none' else 'light', t['zone_len'], t['crosswalk_len'])
+    # ↑ 트랙의 정지선 목록을 장면에 저장된 정보로 갈아끼운다. 신호등 없음이면 'plain', 있으면 'light'.
+                for t in scene['stops']]
+                # ↑ 저장된 정지선마다 위치 s, 정차구역 길이, 횡단보도 길이를 넣어 정지선 객체를 만든다.
+    tr.obstacles = [Obstacle(o['s'], o['lane'], np.array(o['poly']), o['kind']) for o in scene['obstacles']]
+    # ↑ 저장된 장애물 정보(위치, 차로, 외곽 점, 종류)로 장애물 객체를 다시 만든다. np.array는 점 목록을 계산 가능한 배열로 되돌린다.
+    return tr
+    # ↑ 장애물과 정지선이 반영된 지도를 돌려준다.
+
+
+# ---------- SDF ----------
+
+# ■ 역할: Gazebo 모델 설명서(SDF, XML 글자)에 들어갈 '눈에 보이는 도형' 하나를 글자로 만든다.
+#   도형 모양·색·위치·그림자 여부·스스로 빛나는지(glow)를 정한다.
+def _visual(name, geom, color, pose='0 0 0 0 0 0', glow=False, shadow=True):
+    # ↑ name=이름, geom=모양 XML, color=(R,G,B), pose='x y z 가로기울기 앞뒤기울기 방향', glow=발광 여부, shadow=그림자 여부.
+    c = ' '.join(f'{v:.3f}' for v in color) + ' 1'
+    # ↑ 색 숫자 3개를 소수 셋째 자리 글자로 이어 붙이고 끝에 1(완전 불투명)을 붙인다.
+    emis = f'<emissive>{c}</emissive>' if glow else ''
+    # ↑ glow가 True(불이 켜짐)면 스스로 빛나는 색(emissive) 설정 글자를 만들고, 아니면 빈 글자로 둔다.
+    return (f'<visual name="{name}"><cast_shadows>{str(shadow).lower()}</cast_shadows><pose>{pose}</pose><geometry>{geom}</geometry>'
+    # ↑ 도형 이름·그림자 여부·위치·모양을 담은 XML 글자의 앞부분을 만든다(문장은 다음 줄로 이어진다).
+            f'<material><ambient>{c}</ambient><diffuse>{c}</diffuse><specular>.3 .3 .3 1</specular>{emis}</material></visual>')
+            # ↑ 재질: 주변광·확산광에 같은 색, 반사광 0.3(약한 광택, 임의로 정한 값), 발광색을 넣고 태그를 닫아 완성 글자를 돌려준다.
+
+
+# ■ 역할: x·y·z 크기(m)의 상자 모양을 나타내는 XML 글자를 만든다.
+def _box(x, y, z):
+    # ↑ x, y, z는 상자의 가로·세로·높이(m).
+    return f'<box><size>{x:.4f} {y:.4f} {z:.4f}</size></box>'
+    # ↑ 소수 넷째 자리까지 쓴 크기로 상자 모양 XML 글자를 돌려준다.
+
+
+# ■ 역할: 바닥 모양 점들(x, y)을 이어 높이 h(m)만큼 쌓아 올린 기둥 모양 XML 글자를 만든다.
+def _poly(pts, h):
+    # ↑ pts=(x, y) 점 목록, h=기둥 높이(m).
+    return '<polyline>' + ''.join(f'<point>{x:.4f} {y:.4f}</point>' for x, y in pts) + f'<height>{h:.3f}</height></polyline>'
+    # ↑ 점마다 point 태그를 이어 붙이고 끝에 높이를 넣어 polyline 글자를 돌려준다.
+
+
+# ■ 역할: 도형들을 묶는 '링크'(부품 묶음) XML을 만든다. 링크에는 놓을 위치·방향(pose)이 붙는다.
+def _link(name, pose, body):
+    # ↑ name=링크 이름, pose=놓을 위치·방향 글자, body=안에 들어갈 도형 XML.
+    return f'<link name="{name}"><pose>{pose}</pose>{body}</link>'
+    # ↑ 위치 정보와 도형들을 link 태그로 감싼 글자를 돌려준다.
+
+
+# ■ 역할: 장애물 하나를 Gazebo 부품(충돌 모양 + 보이는 모양)으로 만든다.
+#   상자·콘·드럼통은 단순 기둥, 자동차 종류는 3D 차체 모형 또는 몸통+운전석 상자에 바퀴 4개를 단다.
+#   외곽 점들을 '자기 몸 기준' 좌표로 돌려 놓고 중심 위치·방향만 링크에 준다.
+def _obstacle(k, o):
+    # ↑ k=장애물 번호(이름용), o=장애물 정보 표.
+    poly, h, col = np.array(o['poly']), o['height'], o['color']
+    # ↑ 표에서 외곽 점(계산 가능한 배열로), 높이(m), 색을 꺼낸다.
+    n = len(poly) // 2
+    # ↑ 꼭짓점 개수의 절반(// 는 소수 버리는 나눗셈). 외곽이 오른쪽 변·왼쪽 변 두 묶음이라 그 경계를 찾는 데 쓴다.
+    rear, front = (poly[0] + poly[-1]) / 2, (poly[n - 1] + poly[n]) / 2      # 외곽은 오른쪽 뒤 → 앞, 왼쪽 앞 → 뒤 순서
+    # ↑ 차 뒤끝 중앙(오른쪽 뒤·왼쪽 뒤 점의 가운데)과 앞끝 중앙(오른쪽 앞·왼쪽 앞 점의 가운데)을 구한다.
+    mid, ax = (rear + front) / 2, front - rear
+    # ↑ 차 중심 mid(앞뒤끝의 가운데)와 뒤에서 앞을 가리키는 화살표 ax(차의 방향)를 구한다.
+    yaw = np.arctan2(ax[1], ax[0])
+    # ↑ 화살표 ax가 향하는 방향각(라디안, 동쪽이 0이고 반시계가 +)을 구한다.
+    c, s = np.cos(yaw), np.sin(yaw)
+    # ↑ 그 각도의 코사인·사인 값. 아래 회전 계산에 쓴다.
+    loc = (poly - mid) @ np.array([[c, -s], [s, c]])
+    # ↑ 외곽 점들을 중심 기준으로 옮기고 -yaw만큼 돌려, 차가 정면(+x)을 보는 '자기 몸 기준' 좌표로 바꾼다.
+    # ↑ (점들 × 2x2 회전표 = 모든 점을 한꺼번에 회전)
+    size = np.ptp(loc, axis=0)
+    # ↑ x방향·y방향 각각 (최댓값 - 최솟값)을 구해 장애물의 [길이, 폭](m)을 얻는다.
+    hit = f'<collision name="c"><geometry>{_poly(loc, h)}</geometry></collision>'
+    # ↑ 충돌 판정용 모양: 외곽을 높이 h 기둥으로 만든 충돌 설정(collision) 글자. 이름은 'c'.
+    if o['kind'] in ('box', 'cone', 'barrel'):
+        # ↑ 종류가 상자·콘·드럼통이면(자동차가 아닌 단순 물체) 아래를 실행한다.
+        col = (1.0, .35, .05) if o['kind'] == 'cone' else col
+        # ↑ 콘이면 주황색 (1.0, 0.35, 0.05)로 바꾸고, 아니면 장면에 저장된 색을 그대로 쓴다.
+        vis = _visual('v', _poly(loc, h), col)
+        # ↑ 외곽 모양 그대로 높이 h의 기둥을 눈에 보이는 도형으로 만든다.
+        if o['kind'] == 'cone':                                              # 흰 띠
+            # ↑ 콘이면 흰 띠를 추가한다.
+            vis += _visual('w', _poly(loc * 1.02, h * .2), (.9, .9, .9), f'0 0 {h * .5:.3f} 0 0 0')
+            # ↑ 흰색 얇은 기둥(외곽을 1.02배로 키움, 높이는 h의 20%)을 높이 h/2 지점에 얹어 흰 띠를 만든다. 1.02는 임의로 정한 값.
+    elif o['mesh']:
+        # ↑ 상자류가 아니고 mesh 옵션이 켜졌으면(자동차 종류의 절반) 아래를 실행한다.
+        # 우리 차 껍데기(원본 x -0.18~0.81, 폭 0.50, 높이 0.29)를 장애물 크기에 맞춤
+        sc = [size[0] / .99, size[1] / .50, h / .292]
+        # ↑ 3D 차체 모형을 장애물 크기에 맞출 배율 [길이, 폭, 높이] = 목표 크기 ÷ 원본 크기(0.99, 0.50, 0.292m).
+        vis = _visual('v', f'<mesh><uri>model://cle53/cle53_body.stl</uri><scale>{sc[0]:.3f} {sc[1]:.3f} {sc[2]:.3f}</scale></mesh>',
+        # ↑ 차체 3D 파일(cle53_body.stl)을 위 배율로 늘린 도형을 만든다. 이 줄은 모양 부분이다.
+                      col, f'{-.315 * sc[0]:.3f} 0 0 0 0 0')
+                      # ↑ 색을 입히고, 모형 중심이 장애물 중심에 오도록 x로 -0.315×배율만큼 옮긴다(원본 x범위 -0.18~0.81의 가운데가 0.315).
+    else:
+        # ↑ 그 밖의 경우(mesh 꺼짐)는 3D 모형 없이 상자 두 개로 간단한 승용차를 만든다.
+        vis = _visual('v', _poly(loc, h * .6), col, '0 0 0.03 0 0 0') + \
+              _visual('cabin', _poly(loc * [.55, .85], h * .4 - .03), (.06, .07, .09), f'{-.05 * size[0]:.3f} 0 {h * .6 + .03:.3f} 0 0 0')
+              # ↑ 위 두 줄이 한 문장: 몸통(높이 0.6h, 바닥에서 3cm 위)에 어두운 운전석 상자(외곽의 55%×85%)를 위쪽 약간 뒤에 얹는다.
+    if o['kind'] not in ('box', 'cone', 'barrel'):
+        # ↑ 자동차 종류(상자·콘·드럼통이 아님)라면 바퀴를 달기 위해 아래를 실행한다.
+        for i, (fx, fy) in enumerate([(a, b) for a in (-.32, .32) for b in (-1, 1)]):
+            # ↑ 바퀴 위치 4곳: 앞뒤(길이의 -0.32배, +0.32배)와 좌우(-1, +1) 조합을 하나씩 꺼낸다.
+            vis += _visual(f'wheel{i}', '<cylinder><radius>.07</radius><length>.04</length></cylinder>', (.03, .03, .03),
+            # ↑ 바퀴 도형: 반지름 7cm, 두께 4cm의 원통, 거의 검은색. 이름은 wheel0~3.
+                           f'{fx * size[0]:.3f} {fy * (size[1] / 2 - .02):.3f} .07 1.5708 0 0')
+                           # ↑ 위치: 길이의 ±32% 지점, 좌우는 폭 절반보다 2cm 안쪽, 높이 7cm. 1.5708(=90°)은 원통을 눕혀 바퀴처럼 세운다.
+    return _link(f'obs{k}', f'{mid[0]:.4f} {mid[1]:.4f} 0 0 0 {yaw:.4f}', hit + vis)
+    # ↑ 장애물 중심 위치와 방향(yaw)을 가진 링크에 충돌 설정과 보이는 모양을 담아 돌려준다.
+
+
+# ■ 역할: 신호등 구조물 하나를 Gazebo 부품으로 만든다(기둥 2개, 가로대, 등 상자, 빨강·노랑·초록 등).
+#   장면의 신호 상태와 같은 색의 등만 밝게 켠다.
+def _gantry(k, t):
+    # ↑ k=신호등 번호(이름용), t=그 정지선의 신호등 정보 표.
+    """신호등: 기둥 2개 + 가로대 + 등 3개. 등은 다가오는 차 쪽(-x)을 본다"""
+    gray, z = (.78, .78, .80), t['z']
+    # ↑ 기둥·가로대 색(밝은 회색)과 신호등 높이 z(m)를 꺼낸다.
+    b = ''
+    # ↑ 신호등 부품 XML을 이어 붙일 빈 글자를 준비한다.
+    for i, y in enumerate((-1.15, 1.15)):
+        # ↑ 좌우 기둥 2개의 옆 위치(중앙에서 ±1.15m)를 하나씩 꺼낸다.
+        b += _visual(f'post{i}', _box(.06, .06, z + .25), gray, f'0 {y} {(z + .25) / 2:.3f} 0 0 0')
+        # ↑ 가로·세로 6cm, 높이 z+0.25m의 기둥을 만든다. 중심 높이를 그 절반으로 해서 바닥에 서게 한다.
+    b += _visual('bar', _box(.05, 2.3, .05), gray, f'0 0 {z + .23:.3f} 0 0 0')
+    # ↑ 가로대: 폭 2.3m 막대(굵기 5cm)를 높이 z+0.23m에 얹어 두 기둥을 잇는다.
+    b += _visual('housing', _box(.1, .36, .12), (.05, .05, .05), f'0 0 {z:.3f} 0 0 0')
+    # ↑ 등 3개가 들어가는 어두운 상자(두께 10cm, 폭 36cm, 높이 12cm)를 높이 z에 놓는다.
+    for i, name in enumerate(('red', 'yellow', 'green')):
+        # ↑ 빨강·노랑·초록 등을 차례로 만든다.
+        on = name == t['state']
+        # ↑ 이 등이 지금 켜져야 하는 색인지(장면의 신호 상태와 같은지) 참/거짓으로 정한다.
+        y = lamp_y(name, t['flip'])
+        # ↑ 이 등의 좌우 위치를 구한다(flip이면 좌우가 뒤집힘).
+        b += _visual(f'lamp_{name}', '<cylinder><radius>.04</radius><length>.005</length></cylinder>',
+        # ↑ 등 도형: 반지름 4cm, 두께 5mm의 얇은 원판. 이름은 lamp_색이름.
+                     np.array(LAMP[name]) * (1 if on else .15), f'-.051 {y} {z:.3f} 0 1.5708 0', glow=on)
+                     # ↑ 켜진 등은 원래 색, 꺼진 등은 15% 밝기로 어둡게(0.15는 임의로 정한 값). 위치는 상자 앞면(-x쪽 5.1cm).
+                     # ↑ 1.5708(90°) 회전으로 원판이 차를 향하게 하고, 켜진 등만 발광한다.
+        # [수정 2026-12-10] 이유: 대회장 사진의 신호등은 등마다 검은 챙(햇빛 가리개)이 있는데 시뮬에는 없었다 → 챙을 추가함
+        b += _visual(f'hood_{name}', _box(.08, .10, .006), (.03, .03, .03), f'-.09 {y} {z + .052:.3f} 0 0 0')
+        # ↑ 등 바로 위에 앞으로 8cm 튀어나온 얇고 검은 판(지붕)을 단다. 이름은 hood_색이름.
+        for side in (-1, 1):
+            # ↑ 등의 왼쪽(-1)과 오른쪽(+1)을 한 번씩 처리한다.
+            b += _visual(f'hood_{name}{side}', _box(.05, .004, .05), (.03, .03, .03), f'-.075 {y + side * .05:.3f} {z + .03:.3f} 0 0 0')
+            # ↑ 등 옆면 위쪽에도 검은 판을 세워, 지붕과 합쳐 챙 모양이 되게 한다.
+    return _link(f'light{k}', f"{t['x']:.4f} {t['y']:.4f} 0 0 0 {t['yaw']:.4f}", b)
+    # ↑ 신호등의 월드 위치·방향에 위 부품들을 담은 링크를 돌려준다.
+
+
+# ■ 역할: 신호등 안에서 각 색 등의 좌우 위치(m)를 돌려준다. 정답 계산(labels.py)도 이 함수를 같이 쓴다.
+def lamp_y(name, flip):
+    # ↑ name=등 색 이름, flip=좌우 뒤집기 여부.
+    """등의 좌우 위치(차에서 볼 때 왼쪽 +). flip=False면 왼쪽부터 빨·노·초"""
+    y = {'red': .11, 'yellow': 0.0, 'green': -.11}[name]
+    # ↑ 색 이름으로 기본 좌우 위치(m)를 찾는다: 빨강 +0.11(왼쪽), 노랑 0, 초록 -0.11(오른쪽). 이름→값 표(dict)에서 찾는다.
+    return -y if flip else y
+    # ↑ flip이 True면 부호를 바꿔 좌우를 뒤집어 돌려주고, 아니면 그대로 돌려준다.
+
+
+# ■ 역할: 장면 표 전체를 Gazebo에 한 번에 올릴 수 있는 SDF 글자로 만든다.
+#   장애물, 신호등, 바닥에 그려져 있지 않은 정지선(흰 선)을 모두 한 모델로 묶는다.
+def scene_sdf(scene, name='scene'):
+    # ↑ scene=장면 표, name=모델 이름.
+    tr = scene_track(scene)
+    # ↑ 장면 표로 트랙 지도를 만든다(정지선의 월드 위치 계산용).
+    body = ''.join(_obstacle(k, o) for k, o in enumerate(scene['obstacles']))
+    # ↑ 모든 장애물을 부품 XML로 만들어 하나의 글자로 이어 붙인다. k는 장애물 번호.
+    for k, t in enumerate(scene['stops']):
+        # ↑ 정지선(신호등)을 번호 k와 함께 하나씩 꺼낸다.
+        if t['state'] != 'none':
+            # ↑ 신호등이 있는 정지선이면(상태가 'none'이 아니면) 아래를 실행한다.
+            body += _gantry(k, t)
+            # ↑ 신호등 구조물을 추가한다.
+        if not t['painted']:                                                 # 바닥에 흰 선을 새로 그림
+            # ↑ 바닥 그림에 없는 정지선이면 아래를 실행한다.
+            p, h = tr.xy(t['s'])
+            # ↑ 그 정지선의 중앙선 위 월드 좌표 p와 도로 방향 h를 구한다.
+            body += _link(f'line{k}', f'{p[0]:.4f} {p[1]:.4f} 0.002 0 0 {h:.4f}',
+            # ↑ 흰 선 링크를 추가한다: 위치는 p, 높이 2mm(바닥에 묻히지 않게), 방향은 도로 방향 h.
+                          _visual('v', _box(.06, 2 * tr.lane_pitch, .002), (.95, .95, .95), shadow=False))
+                          # ↑ 선 모양: 진행 방향 6cm × 두 차로 폭(2×차로 간격) × 두께 2mm, 거의 흰색, 그림자 없음.
+    return f'<sdf version="1.6"><model name="{name}"><static>true</static>{body}</model></sdf>'
+    # ↑ 모든 부품을 고정물(static)인 model 태그로 감싼 SDF 글자를 돌려준다. SDF는 Gazebo가 읽는 설명서 형식이다.

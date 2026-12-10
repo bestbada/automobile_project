@@ -11,7 +11,8 @@
         <mass>27.62</mass>
         <inertia><ixx>0.768987</ixx><ixy>0</ixy><ixz>0</ixz><iyy>2.449434</iyy><iyz>0</iyz><izz>2.83128</izz></inertia>
       </inertial>
-      <collision name="body_rear_collision"><pose>0.135 0 0.205 0 0 0</pose><geometry><box><size>0.63 0.5 0.29</size></box></geometry></collision>
+      <!-- [수정 2026-12-10] 이유: 뒤쪽 대각선 초음파 2개가 이 충돌 상자 안에 묻혀 항상 2cm로 나왔다 → 상자 뒤끝을 x -0.18에서 -0.14로 4cm 줄임(앞끝 0.45는 그대로). 이전: 중심 0.135, 길이 0.63 -->
+      <collision name="body_rear_collision"><pose>0.155 0 0.205 0 0 0</pose><geometry><box><size>0.59 0.5 0.29</size></box></geometry></collision>
       <collision name="body_hood_collision"><pose>0.6 0 0.115 0 0 0</pose><geometry><box><size>0.3 0.5 0.11</size></box></geometry></collision>
       <collision name="body_nose_collision"><pose>0.75 0 0.115 1.5708 0 0</pose><geometry><cylinder><radius>0.06</radius><length>0.5</length></cylinder></geometry></collision>
       <visual name="windshield_glass"><pose>0.335 0 0.34967 0 0.74542 0</pose><geometry><box><size>0.17692 0.4 0.004</size></box></geometry><material><ambient>0.15 0.2 0.25 1</ambient><diffuse>0.2 0.25 0.3 1</diffuse><specular>0.8 0.8 0.8 1</specular></material><transparency>0.65</transparency></visual>
@@ -222,7 +223,8 @@
         <mass>0.17</mass>
         <inertia><ixx>0.00001</ixx><ixy>0</ixy><ixz>0</ixz><iyy>0.00001</iyy><iyz>0</iyz><izz>0.00001</izz></inertia>
       </inertial>
-      <visual name="lidar_visual"><geometry><cylinder><radius>0.035</radius><length>0.04</length></cylinder></geometry>
+      <!-- [수정 2026-12-10] 이유: 카메라 화면에서 라이다가 실차보다 높게 보였다(사용자 확인) → 윗면을 1.5cm 낮춤(정확한 값은 실차 사진으로 맞출 것). 레이저 높이는 그대로 -->
+      <visual name="lidar_visual"><pose>0 0 -0.0075 0 0 0</pose><geometry><cylinder><radius>0.035</radius><length>0.025</length></cylinder></geometry>
         <material><ambient>0.1 0.1 0.1 1</ambient></material></visual>
       <sensor name="lidar" type="ray">
         <always_on>1</always_on><visualize>1</visualize><update_rate>5.5</update_rate>

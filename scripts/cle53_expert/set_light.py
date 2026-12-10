@@ -51,8 +51,9 @@ def set_patch(k, p, world='default'):
         return pub('model/modify', f'name: "sun_patch_{k}" pose {{position {{x: 0 y: 0 z: -5}} orientation {{x: 0 y: 0 z: 0 w: 1}}}}')
     pub('model/modify', f'name: "sun_patch_{k}" pose {{position {{x: {p["x"]} y: {p["y"]} z: 0.003}} '
                         f'orientation {{x: 0 y: 0 z: {math.sin(p["yaw"] / 2)} w: {math.cos(p["yaw"] / 2)}}}}}')
+    # [수정 2026-12-10] 이유: 두께(scale의 z)가 1이라 햇빛 조각이 높이 1m 흰 상자로 나타났다 → 0.001(1mm)로 고침
     pub('visual', f'name: "sun_patch_{k}::link::visual" parent_name: "sun_patch_{k}::link" '
-                  f'scale {{x: {p["l"]} y: {p["w"]} z: 1}} transparency: {1 - p["opacity"]}')
+                  f'scale {{x: {p["l"]} y: {p["w"]} z: 0.001}} transparency: {1 - p["opacity"]}')
 
 
 def apply_random_sun(rng=random, world='default'):

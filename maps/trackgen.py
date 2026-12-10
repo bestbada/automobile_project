@@ -185,7 +185,15 @@ def build_official(name, pts, rng):
     c = CFG['official']
     tr, s = build(name, pts)
     ref = official_center()
-    at = lambda xy: float(s[((ref - xy) ** 2).sum(1).argmin()])
+    # [수정 2026-12-10] 이유: 5cm 간격 점 중 가장 가까운 점만 골라서 위치가 최대 2.5cm 어긋났다.
+    #   가까운 점에서 남은 거리까지 더해 정확한 위치를 구하도록 바꿈
+    tan = normals(ref)[0]
+
+    def at(xy):
+        """월드 좌표 → s. 가장 가까운 점(5cm 간격)에서 선 방향으로 남은 거리까지 더한다"""
+        i = ((ref - xy) ** 2).sum(1).argmin()
+        return float((s[i] + (xy - ref[i]) @ tan[i]) % tr.length)
+
     tr.start_s = at(c['start_xy'])
     tr.stops = [light(rng, at(c['stop_xy']), ('green', 'red')), StopLine(at(c['plain_xy']), 'plain')]
     tr.end_s = tr.start_s + tr.length + (tr.stops[0].s - tr.start_s) % tr.length + CFG['stop']['crosswalk_len'] + 1.0
