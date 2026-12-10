@@ -48,10 +48,10 @@ def raycast(polys, with_edge=False):
     return (t.min(1), t.argmin(1)) if with_edge else t.min(1)
 
 
-def visible(dist):
-    """센서별로 실제 감지되는 광선"""
+def visible(dist, h=P['obstacle_height']):
+    """센서별로 실제 감지되는 광선. h = 장애물 높이(광선마다 다르게 줄 수 있음)"""
+    # [수정 2026-12-11] 이유: Gazebo 장면의 장애물은 높이가 제각각(0.30~0.50m)이라 정답 계산에서 높이를 따로 주려고
     li, cam = P['lidar'], P['camera']
-    h = P['obstacle_height']
     # 기울어진 라이다: 빛 높이가 바닥~장애물 높이 사이여야 맞음. 뒤쪽은 차체에 가림
     z = li['z'] - dist * np.sin(li['pitch']) * DIR[:, 0]
     ok = (SENSOR == 0) & (np.abs(ANG) < li['fov']) & (dist > li['range'][0]) & (dist < li['range'][1]) & (z > 0) & (z < h)

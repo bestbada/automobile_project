@@ -1,0 +1,131 @@
+"""기억 장치: 사진 한 장만 보는 AI의 답에 '조금 전에 본 것'을 더한다.
+- 장애물: 본 자리를 3초 동안 기억(옆·뒤로 지나간 차도 잊지 않게)
+- 정지선: 화면 아래로 사라져도 움직인 거리를 빼서 남은 거리를 계속 계산
+- 신호등: 정지선이 가까울 때만 쓰고, 두 번 연속 같은 색이어야 믿음
+움직인 거리와 돈 각도는 제어기(common/controller.py)가 모터·조향 명령으로 추정한 값을 받는다."""
+# [수정 2026-12-11] 이유: 처음에 '엔코더·IMU에서 받는다'고 적었는데, 대회 때는 둘 다 떼고 달린다
+from dataclasses import replace
+# ↑ 자료를 복사하면서 일부 값만 바꾸는 도구.
+
+import cv2
+# ↑ 격자에서 칸을 한 칸씩 넓히는 데 쓴다.
+import numpy as np
+# ↑ 수학 도구.
+
+from common.interfaces import CELL, GRID_SHAPE, GRID_X, GRID_Y, NONE, PerceptionOutput, VehicleState
+# ↑ 격자 크기, '신호 없음' 값, AI 답 양식, 차 위치 양식.
+from mission1.fake_perception import FRONT, P
+# ↑ 뒷바퀴 축에서 차 앞끝까지 거리, 센서 설정표.
+
+NEAR = P['camera']['floor'][0] - FRONT + 0.3
+# ↑ 차 앞끝에서 이 거리 안쪽의 정지선은 화면에서 사라질 수 있다(약 0.6m, 여유 30cm 포함).
+LOST = 0.5
+# ↑ 화면에 보여야 할 정지선이 이 시간(초) 동안 안 보이면 잘못 본 것으로 여기고 잊는다.
+
+
+# ■ 역할: 격자에서 '장애물 있음' 칸들의 가운데 위치(차 기준, m)를 구한다.
+def cells_to_points(grid):
+    # ↑ grid=장애물 격자(칸마다 0~1).
+    return (np.argwhere(grid > 0.5) + 0.5) * CELL + [GRID_X[0], GRID_Y[0]]
+    # ↑ 0.5보다 큰 칸의 번호를 찾아 실제 거리(m)로 바꾼다.
+
+
+# ■ 역할: 위의 반대. 위치들을 격자 칸에 표시한다.
+def points_to_cells(p):
+    # ↑ p=차 기준 위치들.
+    g = np.zeros(GRID_SHAPE, np.float32)
+    # ↑ 빈 격자를 만든다.
+    i = np.floor((p - [GRID_X[0], GRID_Y[0]]) / CELL).astype(int)
+    # ↑ 위치마다 몇 번째 칸인지 계산한다.
+    i = i[((i >= 0) & (i < GRID_SHAPE)).all(1)]
+    # ↑ 격자 밖은 버린다.
+    g[i[:, 0], i[:, 1]] = 1.0
+    # ↑ 해당 칸을 1로 표시한다.
+    return g
+    # ↑ 격자를 돌려준다.
+
+
+# ■ 역할: 기억 장치 본체. 사진을 볼 때마다 update를 한 번씩 부른다.
+class Memory:
+    def __init__(self):
+        # ↑ 처음 만들 때: 아무것도 기억하지 않는 상태로 시작한다.
+        self.me = VehicleState()
+        # ↑ 출발한 자리를 (0, 0)으로 했을 때 지금 내 위치.
+        self.pts = np.zeros((0, 3))
+        # ↑ 기억한 장애물 자리들: [x, y, 본 시각].
+        self.prev = np.zeros((0, 2))
+        # ↑ 바로 전 사진에서 본 장애물 자리들.
+        self.stop = None
+        # ↑ 기억한 정지선까지 남은 거리(없으면 None).
+        self.seen_t = 0.0
+        # ↑ 정지선을 마지막으로 눈으로 본 시각.
+        self.light, self.last_raw = NONE, NONE
+        # ↑ 믿고 있는 신호등 색과, 바로 전 사진에서 본 색.
+
+    # ■ 역할: AI의 답 + 움직인 거리 → 기억을 더한 답.
+    def update(self, out, ds, dyaw, t):
+        # ↑ out=AI의 답, ds=지난번 이후 달린 거리(m), dyaw=돈 각도(라디안, 왼쪽이 +), t=지금 시각(초).
+        a = self.me.yaw + dyaw / 2
+        # ↑ 움직이는 동안의 평균 방향.
+        self.me = VehicleState(self.me.x + ds * np.cos(a), self.me.y + ds * np.sin(a), self.me.yaw + dyaw)
+        # ↑ 그 방향으로 ds만큼 간 곳으로 내 위치를 옮긴다.
+        exists, dist = self._stopline(out, ds, t)
+        # ↑ 정지선이 있는지와 남은 거리를 구한다.
+        light = self._light(out.light_state, exists and dist < P['light_range'])
+        # ↑ 신호등 색을 구한다. 정지선이 3.3m 안에 있을 때만 쓴다.
+        grid = self._obstacles(out.occ_grid, t)
+        # ↑ 기억을 더한 장애물 격자를 구한다.
+        conf = np.array([out.lane_vis.mean(), exists, light != NONE, 1.0], np.float32)
+        # ↑ 판단부가 쓰는 '믿을 만한 정도' 4칸(차선·정지선·신호등·장애물)을 채운다.
+        return replace(out, stopline_exists=int(exists), stopline_dist=float(dist), light_state=int(light), occ_grid=grid, conf=conf)
+        # ↑ AI의 답에서 위 값들만 바꿔 돌려준다(차선은 그대로).
+
+    # ■ 역할: 정지선 기억.
+    def _stopline(self, out, ds, t):
+        if self.stop is not None:
+            # ↑ 기억한 정지선이 있으면 아래를 실행한다.
+            self.stop -= ds
+            # ↑ 달린 만큼 남은 거리를 줄인다.
+            if self.stop < 0 or (self.stop > NEAR and t - self.seen_t > LOST):
+                # ↑ 이미 지나갔거나, 화면에 보여야 할 거리인데 0.5초 넘게 안 보이면 아래를 실행한다.
+                self.stop = None
+                # ↑ 잊는다.
+        if out.stopline_exists and (self.stop is None or self.stop > NEAR or out.stopline_dist < self.stop + 1.0):
+            # ↑ AI가 정지선을 봤으면 아래를 실행한다. 단, 코앞의 정지선을 기억하는 중에 1m 넘게 먼 '다음' 정지선이 보이면 무시한다.
+            self.stop, self.seen_t = float(out.stopline_dist), t
+            # ↑ 방금 본 거리로 기억을 고치고, 본 시각을 적어 둔다.
+        return self.stop is not None, self.stop or 0.0
+        # ↑ (정지선이 있는지, 남은 거리)를 돌려준다.
+
+    # ■ 역할: 신호등 기억.
+    def _light(self, raw, near):
+        # ↑ raw=이번 사진에서 본 색, near=정지선이 가까이 있는지.
+        if not near:
+            # ↑ 가까운 정지선이 없으면 아래를 실행한다.
+            self.light = NONE
+            # ↑ 신호등을 무시한다. 멀리 있는 다른 신호등 때문에 서지 않게 하려는 것이다.
+        elif raw != NONE and raw == self.last_raw:
+            # ↑ 두 번 연속 같은 색을 봤으면 아래를 실행한다.
+            self.light = raw
+            # ↑ 그 색을 믿는다. 안 보이게 되면(NONE) 마지막에 믿은 색을 유지한다.
+        self.last_raw = raw
+        # ↑ 다음번 비교를 위해 이번 색을 적어 둔다.
+        return self.light
+        # ↑ 믿는 색을 돌려준다.
+
+    # ■ 역할: 장애물 기억.
+    def _obstacles(self, grid, t):
+        new = cells_to_points(grid)
+        # ↑ 이번 사진에서 본 장애물 자리들(차 기준).
+        before = cv2.dilate(points_to_cells(self.me.to_body(self.prev)), np.ones((3, 3)))
+        # ↑ 바로 전 사진에서 본 자리들을 지금 차 기준으로 옮겨 그리고, 한 칸(5cm)씩 넓힌다.
+        sure = new[before[grid > 0.5] > 0]
+        # ↑ 전에도 같은 자리에서 본 것만 '확실한 장애물'로 남긴다. 한 번만 번쩍 잘못 본 것은 걸러진다.
+        self.prev = self.me.to_world(new)
+        # ↑ 다음번 비교를 위해 이번에 본 자리를 적어 둔다.
+        w = self.me.to_world(sure)
+        # ↑ 확실한 자리를 출발점 기준 위치로 바꾼다. 차가 움직여도 변하지 않는 값이다.
+        self.pts = np.vstack([self.pts[self.pts[:, 2] > t - P['memory']], np.c_[w, np.full(len(w), t)]])
+        # ↑ 3초가 지난 기억은 지우고, 새로 본 자리를 더한다.
+        return points_to_cells(self.me.to_body(self.pts[:, :2]))
+        # ↑ 기억한 자리를 모두 지금 차 기준 격자에 그려 돌려준다.

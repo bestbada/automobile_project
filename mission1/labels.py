@@ -13,11 +13,12 @@ import cv2
 import numpy as np
 # ↑ 수학 도구 numpy를 np라는 짧은 이름으로 가져온다. 배열 계산과 난수에 쓴다.
 
-from common.interfaces import CELL, GREEN, GRID_X, GRID_Y, LANE_X, NONE, RED, PerceptionOutput, VehicleState
+from common.interfaces import CELL, GREEN, GRID_SHAPE, GRID_X, GRID_Y, LANE_X, NONE, RED, PerceptionOutput, VehicleState
 # ↑ 공용 상수(격자 칸 크기 CELL, 신호 값 NONE/RED/GREEN, 격자 범위, 차선 점의 x 위치)와
 # ↑ 인지 결과 양식(PerceptionOutput), 차 상태 양식(VehicleState)을 가져온다.
-from mission1.fake_perception import FRONT, FakePerception, P
-# ↑ 가짜 인지부(지도로 센서 결과를 흉내 내는 도구), 차 앞끝 거리 FRONT(뒷축에서 앞끝까지), 센서 설정표 P를 가져온다.
+from mission1.fake_perception import FRONT, ORG, DIR, FakePerception, P, raycast, visible
+# ↑ 차 앞끝 거리(FRONT), 센서 광선의 시작점(ORG)과 방향(DIR), 가짜 인지부, 센서 설정표(P),
+# ↑ 광선이 장애물에 닿는 거리 계산(raycast), 그 센서가 실제로 볼 수 있는지 판정(visible)을 가져온다.
 from mission1.scene import lamp_y, scene_track
 # ↑ 신호등 안 등의 좌우 위치 계산 함수와, 장면 표 → 트랙 지도 변환 함수를 가져온다.
 
@@ -84,6 +85,37 @@ def hidden(p, polys, heights):
     # ↑ 점마다 가려졌는지 여부를 돌려준다.
 
 
+# ■ 역할: 장애물 정답. 라이다·카메라·초음파 중 하나라도 볼 수 있는 장애물 겉면을 격자 칸에 표시한다.
+# [수정 2026-12-11] 이유: 전에 쓰던 가짜 인지부는 ① 장애물 높이를 모두 0.35m로 보고
+#   ② 초음파가 본 물체를 센서 정면에 있는 것으로 뭉뚱그려, 실제 위치와 다른 칸을 정답으로 만들었다
+def obstacle_grid(polys, heights):
+    # ↑ polys=장애물 외곽 목록(차 기준), heights=장애물 높이 목록.
+    g = np.zeros(GRID_SHAPE, np.float32)
+    # ↑ 모든 칸이 0(비어 있음)인 격자를 만든다.
+    if not polys:
+        # ↑ 장애물이 하나도 없으면 아래를 실행한다.
+        return g
+        # ↑ 빈 격자를 그대로 돌려준다.
+    dist, edge = raycast(polys, True)
+    # ↑ 센서 광선마다 '처음 닿는 장애물까지 거리'와 '닿은 변의 번호'를 구한다.
+    h = np.repeat(heights, [len(p) for p in polys])[edge]
+    # ↑ 닿은 변이 어느 장애물 것인지 찾아, 그 장애물의 진짜 높이를 광선마다 붙인다.
+    hit = np.isfinite(dist)
+    # ↑ 무언가에 닿은 광선만 참.
+    dist = np.where(hit, dist, 99.0)
+    # ↑ 안 닿은 광선은 거리를 99m로 둔다(계산 오류 방지).
+    p = (ORG + dist[:, None] * DIR)[hit & visible(dist, h)]
+    # ↑ 닿았고 센서가 실제로 볼 수 있는 광선만 남겨, 닿은 지점의 위치를 구한다.
+    i = np.floor((p - [GRID_X[0], GRID_Y[0]]) / CELL).astype(int)
+    # ↑ 그 위치가 격자의 몇 번째 칸인지 계산한다.
+    i = i[((i >= 0) & (i < GRID_SHAPE)).all(1)]
+    # ↑ 격자 밖은 버린다.
+    g[i[:, 0], i[:, 1]] = 1.0
+    # ↑ 해당 칸을 1(장애물 있음)로 표시한다.
+    return g
+    # ↑ 완성된 격자를 돌려준다.
+
+
 # ■ 역할: 사진 한 장의 '정답'을 계산한다: 차 위치(pose)에서 카메라로 보이는 차선·정지선·신호등·장애물을 구한다.
 #   지도와 장면 표만 쓰고 사진은 보지 않으므로 정답 규칙을 고쳐도 다시 찍을 필요가 없다.
 def label(scene, pose, track=None):
@@ -131,12 +163,21 @@ def label(scene, pose, track=None):
             # ↑ 정렬해 놓았으니 나머지도 모두 더 멀어서 안 보이므로 검사를 끝낸다.
         pts = st.to_body(tr.xy(np.full(9, t['s']), np.linspace(-.8, .8, 9) * tr.lane_pitch)[0])
         # ↑ 정지선 위 9개 점(선 가로 방향으로 차로 폭 간격의 -0.8~+0.8배)의 월드 좌표를 구해 차 기준으로 바꾼다.
-        if see(np.c_[pts, np.zeros(9)]).mean() > 0.3:
-            # ↑ 9점(높이 0) 중 30%를 넘게 보이면 '정지선이 보인다'고 본다. 기준 0.3은 임의로 정한 값이다.
+        seen = see(np.c_[pts, np.zeros(9)]).mean()
+        # ↑ 9점(높이 0) 중 사진에 보이는 비율을 구한다.
+        if 0.1 < seen < 0.5:
+            # ↑ 10~50%만 보이면(화면 끝에 걸쳤거나 장애물에 가려짐) 아래를 실행한다.
+            out.conf[1] = 0.0
+            # ↑ 이 사진의 정지선은 채점하지 않는다.
+            # [수정 2026-12-11] 이유: 애매하게 걸친 사진을 '있다/없다'로 억지로 가르치면 AI가 헷갈린다
+        if seen >= 0.5:
+            # ↑ 절반 이상 보이면 '정지선이 보인다'고 본다.
             out.stopline_exists, out.stopline_dist = 1, float(d)
             # ↑ 정지선 있음(1)과 거리 d(m)를 정답으로 기록한다.
+        if seen > 0.1:
+            # ↑ 조금이라도 보인 정지선이 있으면 아래를 실행한다.
             break
-            # ↑ 가장 가까운 정지선 하나만 쓰므로 반복을 끝낸다.
+            # ↑ 가장 가까운 정지선 하나만 다루므로 반복을 끝낸다.
 
     # 신호등: 켜진 등이 화면에 보이는 것 중 가장 가까운 것
     best = LIGHT_FAR
@@ -173,8 +214,8 @@ def label(scene, pose, track=None):
         out.light_state = NONE
         # ↑ 신호 값은 '없음'으로 둔다(채점에서 빠지므로 값 자체는 의미 없다).
 
-    out.occ_grid = fp.occupancy(st, 0.0)
-    # ↑ 장애물이 있는 칸을 표시한 점유 격자(차 앞 4m × 옆 3m, 5cm 칸, 80×60)를 가짜 인지부로 구한다. 0.0은 시각(초).
+    out.occ_grid = obstacle_grid(polys, heights)
+    # ↑ 장애물이 있는 칸을 표시한 격자(차 뒤 1m~앞 3m, 좌우 1.5m, 5cm 칸, 80×60)를 구한다.
     return out
     # ↑ 완성된 정답을 돌려준다.
 
