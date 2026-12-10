@@ -74,9 +74,9 @@ cd automobile_project/
 sudo killall -9 gazebo gzserver gzclient; ros2 launch simulation_pkg cle53_test.launch.py world:=track_real_noon.world
 ```
 
-환경 확인(기준 PC와 같으면 PASS 약 89초, touches 0):
+환경 확인(기준 PC와 같으면 PASS 약 73초, touches 0):
 ```
-CV=1 MIN=45 scripts/cle53_expert/run_world.sh track_real_noon.world 60 1.1 150
+CV=1 MIN=45 scripts/cle53_expert/run_world.sh track_real_noon.world 60 1.4 150
 tail -1 scripts/cle53_expert/results/summary.txt
 ```
 기준 버전은 requirements.txt 머리말 참고. git pull 뒤 setup.py·모델이 바뀌었으면 colcon build와 sh install.sh(~/.gazebo/models 갱신)를 다시 한다.
