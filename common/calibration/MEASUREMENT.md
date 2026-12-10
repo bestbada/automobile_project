@@ -15,8 +15,8 @@
 - 모든 실험은 **정지 상태에서 시작해 정지로 끝난다**(보정 시 초기 상태 = 정지).
 - 실행(실차, 두 터미널):
   ```
-  python3 scripts/calibration/real_logger.py E2_1.csv 30          # 실험 시간보다 길게
-  python3 scripts/calibration/test_sequence.py E2                 # Ctrl-C = 즉시 PWM 0
+  python3 common/calibration/real_logger.py E2_1.csv 30          # 실험 시간보다 길게
+  python3 common/calibration/test_sequence.py E2                 # Ctrl-C = 즉시 PWM 0
   ```
   시뮬에서 똑같이 해 보려면 둘 다 `--sim` 추가(`cle53_test.launch.py` 실행 중).
 
@@ -42,10 +42,10 @@
 
 ## 3. 보정
 ```
-python3 scripts/calibration/calibrate.py --E1 E1_1.csv --E2 E2_1.csv --E3 E3_1.csv --E4 E4_1.csv --E5 E5_1.csv \
+python3 common/calibration/calibrate.py --E1 E1_1.csv --E2 E2_1.csv --E3 E3_1.csv --E4 E4_1.csv --E5 E5_1.csv \
     --fixed mass=…,drive_frac=…,com_x=…,track=…,cg_h=…
-# → scripts/calibration/vehicle_dynamics.calibrated.yaml (확인 후 config/vehicle_dynamics.yaml 로 복사)
-python3 scripts/calibration/calibrate.py --selftest   # 보정 코드 자체 점검(가짜 실측으로 정답 회복)
+# → common/calibration/vehicle_dynamics.calibrated.yaml (확인 후 config/vehicle_dynamics.yaml 로 복사)
+python3 common/calibration/calibrate.py --selftest   # 보정 코드 자체 점검(가짜 실측으로 정답 회복)
 ```
 - 출력의 "정규화 RMS"는 잔차를 센서 잡음 수준(엔코더 0.01 m/s, 요레이트 0.005 rad/s, 가속도 0.05 m/s²)으로 나눈 값. 1~3이면 잡음 수준까지 맞은 것.
 - E2 출력의 "슬립률"은 앞바퀴(비구동) 엔코더를 IMU 가속도와 상보 필터로 합친 차체 속도 기준이다(앞바퀴가 IMU 적분 거리 오차를 보정).

@@ -1,10 +1,10 @@
 """가짜 인지부: 지도와 차 위치로 PerceptionOutput을 만든다. 센서로 보이는 것만, 노이즈를 섞어서."""
 import numpy as np
 
-from interfaces import CELL, GRID_SHAPE, GRID_X, GRID_Y, LANE_X, NONE, PerceptionOutput
-from sim2d.common import CFG
+from common.interfaces import CELL, GRID_SHAPE, GRID_X, GRID_Y, LANE_X, NONE, PerceptionOutput
+from common.config import CFG, load
 
-P = CFG['perception']
+P = load('mission1/sim2d.yaml')['perception']
 FRONT = CFG['vehicle']['front']
 
 

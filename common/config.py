@@ -13,7 +13,7 @@ def load(path):
         return yaml.safe_load(f)
 
 
-CFG = load('config/sim2d.yaml')
+CFG = load('common/vehicle.yaml')
 
 
 def swing(kappa, x=CFG['vehicle']['front'], y=CFG['vehicle']['width'] / 2):

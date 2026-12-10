@@ -1,12 +1,12 @@
-"""정답 운전사 시험. 사용(저장소 루트): python3 -m expert.evaluate [맵 수=100] [첫 시드=1000] [slip]"""
+"""정답 운전사 시험. 사용(저장소 루트): python3 -m mission1.evaluate [맵 수=100] [첫 시드=1000] [slip]"""
 import collections
 import sys
 from multiprocessing import Pool
 
 import numpy as np
 
-from expert import expert
-from sim2d.env import Mission1Env
+from mission1.expert import expert
+from mission1.env import Mission1Env
 
 
 def run(seed, track=None, noise=True, slip='slip' in sys.argv):

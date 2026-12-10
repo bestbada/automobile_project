@@ -4,8 +4,8 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
 
-from sim2d.common import CFG
-from sim2d.plot_tracks import draw
+from common.config import CFG
+from maps.plot_tracks import draw
 
 SPEC = CFG['vehicle']
 

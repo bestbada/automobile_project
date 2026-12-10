@@ -2,8 +2,8 @@
 실차에서도 쓴다. 대회 때는 엔코더가 없으므로 속도를 재지 않고, 보정된 차량 모델에 같은 명령을 넣어 추정한다."""
 import numpy as np
 
-from interfaces import PATH_X
-from sim2d.vehicle import H, Vehicle
+from common.interfaces import PATH_X
+from common.vehicle import H, Vehicle
 
 
 class Controller:

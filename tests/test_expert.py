@@ -1,11 +1,11 @@
-"""정답 운전사 시험. 많은 맵 시험은 python3 -m expert.evaluate"""
+"""정답 운전사 시험. 많은 맵 시험은 python3 -m mission1.evaluate"""
 import numpy as np
 import pytest
 
-from expert import E, expert
-from expert.evaluate import run
-from interfaces import DRIVE, GREEN, NONE, RED, STOP
-from sim2d.trackgen import make_track, official_track, place
+from mission1.expert import E, expert
+from mission1.evaluate import run
+from common.interfaces import DRIVE, GREEN, NONE, RED, STOP
+from maps.trackgen import make_track, official_track, place
 from test_sim2d import BOX, clean, on_track
 
 

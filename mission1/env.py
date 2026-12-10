@@ -1,13 +1,13 @@
 """미션 1 2D 환경. reset/step은 Gymnasium과 같은 모양(gymnasium 설치는 필요 없음). 보상은 강화학습 단계에서 정한다."""
 import numpy as np
 
-from interfaces import DecisionOutput
-from sim2d.common import CFG
-from sim2d.controller import Controller
-from sim2d.fake_perception import FakePerception
-from sim2d.judge import Judge
-from sim2d.trackgen import CFG as TRACK_CFG, make_track
-from sim2d.vehicle import H, Vehicle, base_params, random_params
+from common.interfaces import DecisionOutput
+from common.config import CFG
+from common.controller import Controller
+from mission1.fake_perception import FakePerception
+from mission1.judge import Judge
+from maps.trackgen import CFG as TRACK_CFG, make_track
+from common.vehicle import H, Vehicle, base_params, random_params
 
 SPEC = CFG['vehicle']
 SUB = 5                                  # 판정 주기 = SUB * H

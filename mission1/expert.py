@@ -4,12 +4,12 @@
 장애물·신호등은 센서로 보이는 것만 안다. 지도(차선)는 정확히 안다."""
 import numpy as np
 
-from interfaces import DRIVE, GRID_X, GRID_Y, PATH_X, RED, STOP, DecisionOutput
-from sim2d.common import CFG, load, swing
-from sim2d.fake_perception import P, raycast_owner
-from sim2d.trackgen import CFG as TRACK_CFG
+from common.interfaces import DRIVE, GRID_X, GRID_Y, PATH_X, RED, STOP, DecisionOutput
+from common.config import CFG, load, swing
+from mission1.fake_perception import P, raycast_owner
+from maps.trackgen import CFG as TRACK_CFG
 
-E, SPEC = load('config/expert.yaml'), CFG['vehicle']
+E, SPEC = load('mission1/expert.yaml'), CFG['vehicle']
 HALF, FRONT, REAR = SPEC['width'] / 2, SPEC['front'], SPEC['rear']
 MIRROR = SPEC['mirror']
 A = np.linspace(0, 4.0, 81)              # 앞으로 볼 거리

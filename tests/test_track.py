@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from sim2d.trackgen import CFG, Reject, check_obstacles, make_track, official_track, place, s_range
+from maps.trackgen import CFG, Reject, check_obstacles, make_track, official_track, place, s_range
 
 TRACKS = [make_track(i) for i in range(200)]
 R_CAR = 0.59 / np.tan(0.45)      # 차 최소 회전 반지름

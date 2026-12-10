@@ -1,4 +1,4 @@
-# 2D 학습용 맵(sim2d/trackgen.py) 설정. 길이 m, 각도 deg
+# 2D 학습용 맵(maps/trackgen.py) 설정. 길이 m, 각도 deg
 road:
   lane_pitch: 0.86            # 이웃한 선 중심 사이 거리 = 차로 폭(0.85)+선 여유. 트랙 텍스처 실측
   line_width: 0.05

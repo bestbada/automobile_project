@@ -1,4 +1,4 @@
-"""맵 미리보기. 사용(저장소 루트): python3 -m sim2d.plot_tracks <출력.png> [맵 수=18] [첫 시드=0]"""
+"""맵 미리보기. 사용(저장소 루트): python3 -m maps.plot_tracks <출력.png> [맵 수=18] [첫 시드=0]"""
 import sys
 
 import matplotlib
@@ -6,7 +6,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
 
-from sim2d.trackgen import make_track, official_track
+from maps.trackgen import make_track, official_track
 
 COLOR = {'green': 'limegreen', 'red': 'red', 'plain': 'white'}
 

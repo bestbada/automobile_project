@@ -3,8 +3,8 @@ from collections import deque
 
 import numpy as np
 
-from interfaces import VehicleState
-from sim2d.common import CFG, load
+from common.interfaces import VehicleState
+from common.config import CFG, load
 from simulation_pkg.vehicle_model import PARAMS, model_step, new_state
 
 H = 0.01

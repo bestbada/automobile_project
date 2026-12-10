@@ -1,4 +1,4 @@
-"""CLE53 차량 동역학 모델(ROS 비의존). simulation_sender_node(시뮬)와 scripts/calibration(실측 보정)이 같이 쓴다.
+"""CLE53 차량 동역학 모델(ROS 비의존). simulation_sender_node(시뮬)와 common/calibration(실측 보정)이 같이 쓴다.
 
 입력: 조향 목표(rad, +좌), 뒷바퀴 좌·우 PWM(-255~255). 출력: 종속도 v_x, 무게중심 횡속도 v_y, 요레이트 r (차체 좌표).
 값은 src/simulation_pkg/config/vehicle_dynamics.yaml.

@@ -4,15 +4,15 @@ import copy
 import numpy as np
 import pytest
 
-from interfaces import GREEN, NONE, PATH_X, RED, DecisionOutput, PerceptionOutput, VehicleState
-from sim2d.common import CFG
-from sim2d.controller import Controller
-from sim2d.env import Mission1Env
-from sim2d.fake_perception import FakePerception
-from sim2d.judge import clearance
-from sim2d.track import StopLine
-from sim2d.trackgen import make_track, official_track, place
-from sim2d.vehicle import Vehicle, base_params
+from common.interfaces import GREEN, NONE, PATH_X, RED, DecisionOutput, PerceptionOutput, VehicleState
+from common.config import CFG
+from common.controller import Controller
+from mission1.env import Mission1Env
+from mission1.fake_perception import FakePerception
+from mission1.judge import clearance
+from maps.track import StopLine
+from maps.trackgen import make_track, official_track, place
+from common.vehicle import Vehicle, base_params
 
 BOX = np.array([[.5, .25], [-.5, .25], [-.5, -.25], [.5, -.25]])
 

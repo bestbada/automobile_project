@@ -1,10 +1,10 @@
 """심판: 신호등 상태를 바꾸고 이탈·충돌·빨간불 통과·정지 위치·완주를 판정한다."""
 import numpy as np
 
-from interfaces import GREEN, NONE, RED
-from sim2d.common import CFG
+from common.interfaces import GREEN, NONE, RED
+from common.config import CFG, load
 
-SPEC, C = CFG['vehicle'], CFG['judge']
+SPEC, C = CFG['vehicle'], load('mission1/sim2d.yaml')['judge']
 
 
 def body_outline(step=0.1):

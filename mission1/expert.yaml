@@ -1,4 +1,4 @@
-# 정답 운전사(expert/) 설정. CSV 실측 뒤에는 a_lat, a_dec, kappa_add 와 config/sim2d.yaml 의 v_max 를 고치면 된다
+# 정답 운전사(mission1/expert.py) 설정. CSV 실측 뒤에는 a_lat, a_dec, kappa_add 와 common/vehicle.yaml 의 v_max 를 고치면 된다
 a_lat: 1.0            # 커브에서 허용하는 횡가속 [추정]
 a_dec: 0.8            # 감속 [추정]
 kappa_add: 0.7        # 차로 변경에 쓰는 추가 곡률(1/m). 클수록 급하게 꺾음

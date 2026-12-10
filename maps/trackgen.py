@@ -7,10 +7,10 @@ from functools import lru_cache
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 
-from sim2d.common import ROOT, load, swing
-from sim2d.track import Obstacle, StopLine, Track, normals, resample
+from common.config import ROOT, load, swing
+from maps.track import Obstacle, StopLine, Track, normals, resample
 
-CFG = load('config/track.yaml')
+CFG = load('maps/track.yaml')
 TRIES = 5000
 
 
