@@ -165,7 +165,8 @@ def test_clearance():
     st = VehicleState(0, 0, 0)
     assert clearance(st, BOX) == 0.0
     assert abs(clearance(st, BOX + [1.81, 0]) - 0.5) < 1e-6
-    assert abs(clearance(st, BOX + [0.3, 0.8]) - 0.3) < 1e-6
+    assert abs(clearance(st, BOX + [0.3, 0.8]) - 0.286) < 1e-6      # 옆: 차체(0.25)가 아니라 사이드미러 끝(0.264)부터
+    assert abs(clearance(st, BOX * 0.1 + [-0.1, 0.5]) - 0.225) < 1e-6  # 미러에서 먼 뒤쪽은 차체부터
     assert clearance(st, BOX * 0.1 + [0.3, 0.0]) == 0.0            # 차체 안에 쏙 들어감
     assert clearance(st, BOX * 5 + [0.3, 0.0]) == 0.0              # 차를 통째로 덮음
 

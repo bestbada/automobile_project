@@ -14,6 +14,8 @@ def body_outline(step=0.1):
 
 
 BODY = body_outline()
+MIRROR = np.array([[SPEC['mirror']['x'] + dx, sy * SPEC['mirror']['y']] for dx in (-0.015, 0.015) for sy in (1, -1)])
+CAR = np.vstack([BODY, MIRROR])
 
 
 def seg_dist(pts, poly):
@@ -34,13 +36,13 @@ def inside(pts, poly):
 
 
 def clearance(state, poly):
-    """차체와 장애물 사이 거리(겹치면 0)"""
+    """차체·사이드미러와 장애물 사이 거리(겹치면 0)"""
     p = state.to_body(poly)
     hw = SPEC['width'] / 2
-    if ((p[:, 0] > SPEC['rear']) & (p[:, 0] < SPEC['front']) & (np.abs(p[:, 1]) < hw)).any() or inside(BODY, p):
+    if ((p[:, 0] > SPEC['rear']) & (p[:, 0] < SPEC['front']) & (np.abs(p[:, 1]) < hw)).any() or inside(CAR, p):
         return 0.0
     rect = np.array([[SPEC['front'], hw], [SPEC['rear'], hw], [SPEC['rear'], -hw], [SPEC['front'], -hw]])
-    return float(min(seg_dist(BODY, p), seg_dist(p, rect)))
+    return float(min(seg_dist(CAR, p), seg_dist(p, rect)))
 
 
 class Judge:

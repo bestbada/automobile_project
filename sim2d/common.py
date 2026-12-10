@@ -16,9 +16,9 @@ def load(path):
 CFG = load('config/sim2d.yaml')
 
 
-def swing(kappa):
-    """곡률 kappa(뒷축 기준)로 돌 때 차 앞 모서리가 바깥으로 더 튀어나오는 길이"""
+def swing(kappa, x=CFG['vehicle']['front'], y=CFG['vehicle']['width'] / 2):
+    """곡률 kappa(뒷축 기준)로 돌 때 차의 점 (x, y)가 바깥으로 더 튀어나오는 길이. 기본은 앞 모서리"""
     if abs(kappa) < 1e-3:
         return 0.0
-    r = 1 / abs(kappa) + CFG['vehicle']['width'] / 2
-    return float(np.hypot(r, CFG['vehicle']['front']) - r)
+    r = 1 / abs(kappa) + y
+    return float(np.hypot(r, x) - r)
