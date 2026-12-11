@@ -20,6 +20,8 @@ import vehicle_model as vm  # noqa: E402
 
 YAML = os.path.join(ROOT, 'src', 'simulation_pkg', 'config', 'vehicle_dynamics.yaml')
 STEER_SIGN, MAX_STEER = -1, 0.31      # sender와 같은 명령→조향각 매핑(shortcut: 직선 가정, 가변저항 실측 후 표로 교체)
+# E1은 바퀴가 공중이라 바닥 한계(헛돎·잠김 미끄러짐)가 없다
+LIFTED = dict(slip_enable=False, accel_max=0.0, brake_decel=0.0)
 DT = 0.01
 CH = ['enc_fl', 'enc_fr', 'enc_rl', 'enc_rr', 'gyro_z', 'acc_x', 'acc_y']
 NOISE = dict(enc=0.01, gyro_z=0.005, acc=0.05)   # 잔차 정규화(센서 잡음 수준)
@@ -97,7 +99,7 @@ def fit_lift(d, p):
     ks = sorted(table)
     p.update(speed_table_cmd=[float(k) for k in ks], speed_table_mps=[table[k] for k in ks])
     print('[E1] 속도표', ', '.join(f'{k:.0f}:{table[k]:.3f}' for k in ks))
-    q = dict(p, slip_enable=False)
+    q = dict(p, **LIFTED)
     mask = np.r_[pwm != 0]
     best = None
     for delay in np.arange(0.0, 0.205, 0.01):
@@ -181,7 +183,7 @@ def selftest():
         rows = [(s, l, r) for s, l, r, secs in seq for _ in range(int(round(secs / DT)))]
         d = {'t': np.arange(len(rows)) * DT, 'steer_cmd': np.array([r[0] for r in rows], float),
              'pwm_l': np.array([r[1] for r in rows], float), 'pwm_r': np.array([r[2] for r in rows], float)}
-        pred = simulate(d, dict(true, slip_enable=(e != 'E1')))   # E1: 바퀴가 공중 → 무부하(슬립 없음)
+        pred = simulate(d, dict(true, **(LIFTED if e == 'E1' else {})))   # E1: 무부하(슬립 없음)
         for i, ch in enumerate(CH):
             d[ch] = pred[:, i] + rng.normal(0, scale_of(ch), len(rows))
         d['steer_meas'] = np.full(len(rows), np.nan)
