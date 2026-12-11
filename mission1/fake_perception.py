@@ -9,12 +9,16 @@ FRONT = CFG['vehicle']['front']
 
 
 def build_rays():
-    """(시작점, 방향, 센서 번호) 차량 좌표. 센서 0 = 라이다, 1 = 카메라, 2~ = 초음파"""
+    """(시작점, 방향, 센서 번호) 차량 좌표. 센서 0 = 라이다, 1 = 전방 카메라, -1 = 후방 카메라, 2~ = 초음파"""
     li, cam = P['lidar'], P['camera']
     a0 = np.radians(np.arange(-180, 180))
     a1 = cam['yaw'] + np.linspace(-cam['hfov'] / 2, cam['hfov'] / 2, 71)
     org = [np.tile([li['x'], 0.0], (len(a0), 1)), np.tile([cam['x'], 0.0], (len(a1), 1))]
     ang, idx = [a0, a1], [np.zeros(len(a0), int), np.ones(len(a1), int)]
+    a2 = np.pi + np.linspace(-1.1, 1.1, 71)              # 화면에 실제로 들어오는지는 visible이 거른다
+    org.append(np.tile([P['rear_camera']['x'], 0.0], (len(a2), 1)))
+    ang.append(a2)
+    idx.append(np.full(len(a2), -1))
     for k, (x, y, h) in enumerate(P['ultrasonic']):
         a = h + np.linspace(-P['ultrasonic_cone'], P['ultrasonic_cone'], 5)
         org.append(np.tile([x, y], (5, 1)))
@@ -48,6 +52,14 @@ def raycast(polys, with_edge=False):
     return (t.min(1), t.argmin(1)) if with_edge else t.min(1)
 
 
+def rear_seen(back, side):
+    """후방 카메라에서 뒤로 back, 오른쪽으로 side(m) 떨어진 바닥 점이 화면(16:9)에 들어오는지"""
+    c = P['rear_camera']
+    cp, sp, t = np.cos(c['pitch']), np.sin(c['pitch']), np.tan(c['hfov'] / 2)
+    depth, down = back * cp + c['z'] * sp, c['z'] * cp - back * sp
+    return (depth > 0.1) & (np.abs(side) < depth * t) & (np.abs(down) < depth * t * 9 / 16)
+
+
 def visible(dist, h=P['obstacle_height']):
     """센서별로 실제 감지되는 광선. h = 장애물 높이(광선마다 다르게 줄 수 있음)"""
     # [수정 2026-12-11] 이유: Gazebo 장면의 장애물은 높이가 제각각(0.30~0.50m)이라 정답 계산에서 높이를 따로 주려고
@@ -57,6 +69,7 @@ def visible(dist, h=P['obstacle_height']):
     ok = (SENSOR == 0) & (np.abs(ANG) < li['fov']) & (dist > li['range'][0]) & (dist < li['range'][1]) & (z > 0) & (z < h)
     # 카메라: 장애물 바닥이 화면에 들어오는 거리까지
     ok |= (SENSOR == 1) & (cam['x'] + dist * DIR[:, 0] < cam['floor'][1])
+    ok |= (SENSOR == -1) & rear_seen(dist * -DIR[:, 0], dist * -DIR[:, 1])
     return ok | ((SENSOR >= 2) & (dist > P['ultrasonic_range'][0]) & (dist < P['ultrasonic_range'][1]))
 
 
@@ -83,7 +96,7 @@ class FakePerception:
             if len(i):
                 j = i[dist[i].argmin()]
                 use[j], ang[j] = True, h
-        sd = np.where(SENSOR == 0, P['lidar']['noise'], np.where(SENSOR == 1, P['camera_noise'], P['ultrasonic_noise']))
+        sd = np.where(SENSOR == 0, P['lidar']['noise'], np.where(np.abs(SENSOR) == 1, P['camera_noise'], P['ultrasonic_noise']))
         d = dist + self.k * self.rng.normal(size=len(dist)) * sd
         return (ORG + d[:, None] * np.c_[np.cos(ang), np.sin(ang)])[use]
 
@@ -146,9 +159,23 @@ class FakePerception:
             self.light[0] = self.light[1]
         out.light_state = int(self.light[0])
 
+    def rear_lane(self, out, state):
+        """후방 카메라: 차 뒤 0.75m에서 가장 가까운 차로 중심과 차의 위치·방향 차이"""
+        tr, n, back = self.tr, P['rear_lane_noise'], 0.75
+        (s,), (d,) = tr.project(state.to_world([[-back, 0.0]]))
+        _, h = tr.xy(s)
+        off = min((d - tr.lane_d(k) for k in (0, 1)), key=abs)
+        # 양옆 선(차로 폭의 절반) 중 하나라도 화면에 들어와야 안다
+        half = tr.lane_pitch / 2
+        if not rear_seen(1.15 + P['rear_camera']['x'], half - abs(off)):
+            return
+        head = (state.yaw - h + np.pi) % (2 * np.pi) - np.pi
+        out.rear_lane[:] = 1, off + self.k * self.rng.normal(0, n['offset']), head + self.k * self.rng.normal(0, n['heading'])
+
     def observe(self, state, nxt, t):
         out = PerceptionOutput()
         self.lanes(out, state)
+        self.rear_lane(out, state)
         self.stopline(out, nxt, t)
         out.occ_grid = self.occupancy(state, t)
         out.conf[:] = [out.lane_vis.mean(), out.stopline_exists, out.light_state != NONE, 1.0]

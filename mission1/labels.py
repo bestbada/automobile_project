@@ -16,7 +16,7 @@ import numpy as np
 from common.interfaces import CELL, GREEN, GRID_SHAPE, GRID_X, GRID_Y, LANE_X, NONE, RED, PerceptionOutput, VehicleState
 # ↑ 공용 상수(격자 칸 크기 CELL, 신호 값 NONE/RED/GREEN, 격자 범위, 차선 점의 x 위치)와
 # ↑ 인지 결과 양식(PerceptionOutput), 차 상태 양식(VehicleState)을 가져온다.
-from mission1.fake_perception import FRONT, ORG, DIR, FakePerception, P, raycast, visible
+from mission1.fake_perception import FRONT, ORG, DIR, SENSOR, FakePerception, P, raycast, visible
 # ↑ 차 앞끝 거리(FRONT), 센서 광선의 시작점(ORG)과 방향(DIR), 가짜 인지부, 센서 설정표(P),
 # ↑ 광선이 장애물에 닿는 거리 계산(raycast), 그 센서가 실제로 볼 수 있는지 판정(visible)을 가져온다.
 from mission1.scene import lamp_y, scene_track
@@ -107,7 +107,7 @@ def obstacle_grid(polys, heights):
     # ↑ 무언가에 닿은 광선만 참.
     dist = np.where(hit, dist, 99.0)
     # ↑ 안 닿은 광선은 거리를 99m로 둔다(계산 오류 방지).
-    p = (ORG + dist[:, None] * DIR)[hit & visible(dist, h)]
+    p = (ORG + dist[:, None] * DIR)[hit & visible(dist, h) & (SENSOR >= 0)]      # 신경망은 전방 사진만 받으므로 후방 카메라 몫은 뺀다
     # ↑ 닿았고 센서가 실제로 볼 수 있는 광선만 남겨, 닿은 지점의 위치를 구한다.
     i = np.floor((p - [GRID_X[0], GRID_Y[0]]) / CELL).astype(int)
     # ↑ 그 위치가 격자의 몇 번째 칸인지 계산한다.

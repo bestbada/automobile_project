@@ -22,7 +22,7 @@ import numpy as np
 import cv2
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from cv_bridge import CvBridge
 from sensor_msgs.msg import Image
 from nav_msgs.msg import Odometry
@@ -97,14 +97,17 @@ class CameraSimNode(Node):
         p('sun_dir', [-0.5, -0.5, -0.7])  # launch가 월드의 sun_light로 덮어씀, set_light.py가 갱신
         p('sun_diffuse', [0.0, 0.0, 0.0])
         self.gain = 1 / self.get_parameter('k').value
-        self.wait = deque()
+        self.wait = deque(); self.now = 0.0
         self.q = (0.0, 0.0, 0.0, 1.0); self.bridge = CvBridge(); self.rng = np.random.default_rng()
         self.create_subscription(Odometry, 'ego_pose', self.pose_cb, 10)
         self.pub = self.create_publisher(Image, 'camera/image_raw', qos_profile_sensor_data)
-        self.create_subscription(Image, 'camera/image_sim', self.cb, qos_profile_sensor_data)
+        # 처리가 늦을 때 밀린 옛 화면을 차례로 처리하지 않고 가장 새 화면만 쓴다(depth 1)
+        self.create_subscription(Image, 'camera/image_sim', self.cb, QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
 
     def pose_cb(self, m):
         o = m.pose.pose.orientation; self.q = (o.x, o.y, o.z, o.w)
+        self.now = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9   # 시뮬 시각
+        self.release()
 
     def cb(self, msg):
         g = lambda n: self.get_parameter(n).value
@@ -125,14 +128,18 @@ class CameraSimNode(Node):
         meter = float((cv2.cvtColor(out, cv2.COLOR_BGR2GRAY) * METER_W).sum())
         self.gain = float(np.clip(self.gain * (g('target') / max(meter, 1.0)) ** g('ae_rate'), 0.5, g('gain_max')))
         o = self.bridge.cv2_to_imgmsg(out.astype(np.uint8), 'bgr8'); o.header = msg.header
-        # 영상 지연: 찍은 시각(header.stamp)은 그대로 두고 latency에 가장 가까운 프레임 수만큼 늦게 내보낸다
-        st = lambda h: h.stamp.sec + h.stamp.nanosec * 1e-9
-        self.wait.append(o)
-        out_msg = None
-        while self.wait and st(self.wait[0].header) <= st(o.header) - g('latency') + 1 / 60:
-            out_msg = self.wait.popleft()
-        if out_msg is not None:
-            self.pub.publish(out_msg)
+        self.wait.append(o); self.release()
+
+    def release(self):
+        """찍은 시각(header.stamp)에서 latency가 지난 화면 중 가장 새것을 내보낸다.
+        전에는 다음 화면이 와야 내보내서, 화면이 느릴 때(초당 3장) 지연이 0.077초가 아니라 0.4초 넘게 늘어 차가 흔들렸다"""
+        out = None
+        while self.wait:
+            h = self.wait[0].header.stamp
+            if h.sec + h.nanosec * 1e-9 + self.get_parameter('latency').value > self.now: break
+            out = self.wait.popleft()
+        if out is not None:
+            self.pub.publish(out)
 
 
 def main(args=None):

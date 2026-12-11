@@ -8,7 +8,7 @@ from common.interfaces import CELL, GRID_X, GRID_Y, GREEN, NONE, PATH_X, RED, De
 from common.config import CFG
 from common.controller import Controller
 from mission1.env import Mission1Env
-from mission1.fake_perception import FakePerception
+from mission1.fake_perception import FakePerception, rear_seen
 from mission1.judge import clearance
 from maps.track import StopLine
 from maps.trackgen import make_track, official_track, place
@@ -221,6 +221,17 @@ def test_perception_obstacles():
     fp2 = FakePerception(tr, np.random.default_rng(0), False)
     b = fp2.observe(st, None, 1.0).occ_grid.sum()
     assert a > b and abs(fp.observe(st, None, 9.0).occ_grid.sum() - b) < 1
+
+
+def test_rear_camera():
+    # 화면에 들어오는 바닥: 뒷바퀴 축 뒤 약 0.35~1.2m(카메라에서 0.18~1.0m)
+    assert rear_seen(0.5, 0.0) and rear_seen(0.9, 0.0) and not rear_seen(0.1, 0.0) and not rear_seen(1.1, 0.0) and not rear_seen(0.9, 0.8)
+    tr = clean(2)
+    s = np.argmin(np.convolve(np.r_[np.abs(tr.curv)] * 2, np.ones(120), 'valid')[:len(tr.curv)]) * tr.ds + 2.0
+    st = on_track(tr, s, 1)
+    st.yaw += 0.1                                        # 왼쪽으로 0.1rad 틀어짐 → 차 뒤쪽은 차로 오른쪽에 있음
+    o = FakePerception(tr, np.random.default_rng(0), False).observe(st, None, 0.0).rear_lane
+    assert o[0] == 1 and abs(o[2] - 0.1) < 0.03 and abs(o[1] + 0.075) < 0.03
 
 
 def test_perception_stop_and_light():

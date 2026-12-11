@@ -39,6 +39,7 @@ class PerceptionOutput(_Arr):
     light_state: int = NONE
     occ_grid: np.ndarray = _f(*GRID_SHAPE)   # [x, y] 점유 확률
     conf: np.ndarray = _f(4)            # 차선, 정지선, 신호등, 장애물
+    rear_lane: np.ndarray = _f(3)       # 후방 카메라: 보임 0/1, 차로 중심에서 벗어난 거리(m, +왼쪽), 차로와 차의 방향 차이(rad, +왼쪽). 차 뒤 0.75m 기준
 
 
 @dataclass

@@ -8,7 +8,7 @@ source /opt/ros/humble/setup.bash; source "$ROOT/install/setup.bash"
 MODEL=$ROOT/src/simulation_pkg/simulation_pkg/data/sim.pt
 cleanup() { pkill -f "ros2 launch simulation_pkg"; pkill -f yolov8_node; pkill -f lane_info_extractor; pkill -f path_planner_node; pkill -f motion_planner_node; pkill -f lane_cv_node; pkill -f camera_sim_node; pkill -f sim_simulation_sender; pkill -f recorder.py; pkill -f expert_driver.py; killall -q gzserver gzclient; sleep 2; killall -9 -q gzserver gzclient; for i in $(seq 30); do ss -ltn | grep -q :11345 || break; sleep 1; done; }
 cleanup
-ros2 launch simulation_pkg cle53_test.launch.py world:=$W viewer:=false > $OUT/$TAG.launch.log 2>&1 &
+ros2 launch simulation_pkg cle53_test.launch.py world:=$W viewer:=false gui:=${GUI:-false} > $OUT/$TAG.launch.log 2>&1 &
 for i in $(seq 40); do timeout 3 ros2 topic echo --once /ego_pose >/dev/null 2>&1 && break; sleep 1; done
 # SLIP=1: 슬립 모델 켜고 주행(값은 vehicle_dynamics.yaml의 추정값, motor_tau 0.15)
 [ -n "$SLIP" ] && ros2 param set /simulation_sender_node motor_tau 0.15 > /dev/null && ros2 param set /simulation_sender_node slip_enable true > /dev/null

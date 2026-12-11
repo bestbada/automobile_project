@@ -7,11 +7,13 @@ import math
 import numpy as np
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, qos_profile_sensor_data
+from rclpy.qos import QoSProfile, ReliabilityPolicy
 from cv_bridge import CvBridge
 from sensor_msgs.msg import Image
+from std_msgs.msg import Float32MultiArray
 from interfaces_pkg.msg import PathPlanningResult, MotionCommand
 from .lane_cv import LaneDetector, IW, IH
+from .rear_lane import TurnCheck, rear_lane
 
 # 명령값 → 차량 이동 추정(검출기 예측용). 조향 cmd ±7 ↔ ±0.31rad(음수=좌), 속도는 PWM별 실측표(2026-12-11, vehicle_dynamics.yaml과 같은 값)
 WHEELBASE, MAX_STEER, STEER_SIGN = 0.59, 0.31, -1
@@ -33,7 +35,17 @@ class LaneCvNode(Node):
         self.cmd = MotionCommand(); self.last_t = None
         self.create_subscription(MotionCommand, 'topic_control_signal', lambda m: setattr(self, 'cmd', m), QoSProfile(depth=1))
         self.pub = self.create_publisher(PathPlanningResult, 'path_planning_result', QoSProfile(depth=1))
-        self.create_subscription(Image, 'camera/image_raw', self.cb, qos_profile_sensor_data)
+        # 밀린 옛 화면은 버리고 가장 새 화면만 쓴다
+        newest = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.create_subscription(Image, 'camera/image_raw', self.cb, newest)
+        # 후방 카메라: 지나온 차선으로 차의 위치·방향과 회전을 확인(주행에는 아직 쓰지 않음)
+        #   rear_lane 토픽 = [차로 중심에서 벗어난 거리 m(+왼쪽), 차로와 차의 방향 차이 rad(+왼쪽),
+        #     약 3초 동안 실제로 돈 각도 - 명령한 각도 rad(+면 왼쪽으로 더 돎), 회전 비율(최근 20초 실제 ÷ 명령)]. 모르는 값은 NaN
+        self.turn = TurnCheck()
+        self.dist = self.cmd_yaw = self.v_est = self.st_est = 0.0   # 명령으로 추정한 거리·회전·속도·조향각
+        self.target = (0.0, 0.0)                                    # 직전 화면 때의 명령(지연만큼 늦게 적용)
+        self.rear_pub = self.create_publisher(Float32MultiArray, 'rear_lane', QoSProfile(depth=1))
+        self.create_subscription(Image, 'rear_camera/image_raw', self.rear_cb, newest)
 
     def cb(self, msg):
         t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
@@ -47,6 +59,9 @@ class LaneCvNode(Node):
                                     throttle_duration_sec=2.0)
             return
         ctr = self.det.detect(img, dx=v * dt, dyaw=v * math.tan(delta) / WHEELBASE * dt)
+        self.move(dt, delta, v)
+        if ctr is not None:
+            self.turn.front(self.dist, ctr, self.cmd_yaw)
         if ctr is None:
             ctr = self.det.prev   # 검출 실패: 오도메트리로 옮긴 직전 경로(1.5초 넘으면 None)
         if ctr is None:
@@ -57,6 +72,31 @@ class LaneCvNode(Node):
             x, y = vehicle_to_roi(float(fwd), float(left))
             out.x_points.append(x); out.y_points.append(y)
         self.pub.publish(out)
+
+    def move(self, dt, delta, v):
+        """명령대로라면 차가 얼마나 가고 돌았을지 누적한다. 값은 실측(vehicle_dynamics.yaml과 같음):
+        조향 1.2rad/s, 속도 시정수 0.51s, 가속 1.43·감속 1.85m/s², 오른쪽 1.085배, 언더스티어 0.08"""
+        goal, vt = self.target
+        self.target = (delta, v)
+        for _ in range(round(dt / 0.01)):
+            self.st_est += max(-0.012, min(0.012, goal - self.st_est))
+            self.v_est += max(-0.0185, min(0.0143, (vt - self.v_est) * 0.01 / 0.51))
+            self.dist += self.v_est * 0.01
+            self.cmd_yaw += self.yaw_rate() * 0.01
+
+    def yaw_rate(self):
+        d = self.st_est * (1.085 if self.st_est < 0 else 1.0)
+        return self.v_est * math.tan(d) / WHEELBASE / (1 + 0.08 * self.v_est ** 2)
+
+    def rear_cb(self, msg):
+        r = rear_lane(self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8'))
+        if r is None or self.last_t is None:
+            return
+        off, head, back = r
+        t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        ahead = max(-0.3, min(0.3, t - self.last_t))      # 전방 화면은 지연돼 들어오므로 그 시각 차이만큼 더 간 것으로 본다
+        q = self.turn.rear(t, self.dist + self.v_est * ahead, head, back, self.cmd_yaw + self.yaw_rate() * ahead)
+        self.rear_pub.publish(Float32MultiArray(data=[off, head, *(q or (math.nan, math.nan))]))
 
 
 def main(args=None):

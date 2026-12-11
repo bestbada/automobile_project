@@ -28,7 +28,7 @@ def launch_setup(context):
 
     return [
         # gazebo_ros_init: /clock 발행 → sender의 지연·모터 모델이 시뮬 시간으로 돈다(실시간보다 느려도 실차와 같은 시간 척도)
-        ExecuteProcess(cmd=['gazebo', '--verbose', world_file, '-s', 'libgazebo_ros_init.so', '-s', 'libgazebo_ros_factory.so',
+        ExecuteProcess(cmd=['gazebo' if LaunchConfiguration('gui').perform(context).lower() == 'true' else 'gzserver', '--verbose', world_file, '-s', 'libgazebo_ros_init.so', '-s', 'libgazebo_ros_factory.so',
                             '--ros-args', '--params-file', os.path.join(share, 'config', 'gazebo_params.yaml')],  # /clock 100Hz (-p는 gazebo 로그재생 옵션과 겹침)
                        # 설치된 모델을 먼저 찾고, 없는 모델을 인터넷에서 찾느라 멈추지 않게 한다
                        additional_env={'GAZEBO_MODEL_PATH': os.path.join(share, 'models') + ':' + os.environ.get('GAZEBO_MODEL_PATH', ''),
@@ -73,5 +73,6 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('world', default_value='track_real.world'),
         DeclareLaunchArgument('viewer', default_value='true', description='카메라 창(전방/후방/위성) 띄우기'),
+        DeclareLaunchArgument('gui', default_value='true', description='Gazebo 3D 창. 시험할 때 false로 끄면 화면(카메라)이 덜 느려진다'),
         OpaqueFunction(function=launch_setup),
     ])
