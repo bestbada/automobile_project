@@ -3,7 +3,9 @@
 입력: 조향 목표(rad, +좌), 뒷바퀴 좌·우 PWM(-255~255). 출력: 종속도 v_x, 무게중심 횡속도 v_y, 요레이트 r (차체 좌표).
 값은 src/simulation_pkg/config/vehicle_dynamics.yaml.
 
-slip_enable=false: 바퀴 = 차체(모터 1차 지연만), 운동학 자전거 모델. 이전 시뮬 동작.
+slip_enable=false: 바퀴 = 차체, 운동학 자전거 모델. 속도 = 1차 지연(motor_tau) + 가속 한계(accel_max, 헛돎) +
+  정지 감속(brake_decel, PWM 0이면 바퀴가 잠겨 미끄러져 섬). 2026-12-11 실차 직진에 평균 1.2cm로 맞음(차체 움직임 기준).
+  커브에서 PWM 0: 잠긴 뒷바퀴가 옆으로 밀려 드리프트한다(brake_yaw_gain·brake_yaw_cap). 앞바퀴는 굴러서 앞축은 조향 방향으로만 간다.
 slip_enable=true (모든 슬립):
   뒷바퀴 좌·우 각각: 모터(DC 토크-속도 직선) ↔ 바퀴 관성 ↔ 접지력 mu(s)·N·바닥배율
     제동: brake_mode=coast(PWM 0이면 모터 힘 0, 같은 방향 PWM은 감속 못 함, 역PWM은 역전 제동) / brake
@@ -24,7 +26,7 @@ H_MAX = 0.001     # 슬립 모델 하위 스텝 최대 길이(s)
 V_EPS = 0.05      # 슬립 분모 하한(m/s)
 V_DYN = 0.3       # 이 속도 미만은 운동학 횡 모델
 
-PARAMS = dict(cmd_delay=0.0, motor_tau=0.0, steer_rate=0.0, understeer_k=0.0, wheelbase=0.59, com_x=0.3,
+PARAMS = dict(cmd_delay=0.0, motor_tau=0.0, accel_max=0.0, brake_decel=0.0, brake_yaw_gain=0.0, brake_yaw_cap=1.0, steer_rate=0.0, understeer_k=0.0, wheelbase=0.59, com_x=0.3,
               speed_table_cmd=[-255.0, 0.0, 255.0], speed_table_mps=[-5.0, 0.0, 5.0],
               slip_enable=False, mass=27.62, drive_frac=0.5, drive_force_max=138.0,
               mu_peak=0.6, s_peak=0.15, mu_slide=0.08, c_rr=0.03, mu_lat=0.6,
@@ -34,6 +36,7 @@ PARAMS = dict(cmd_delay=0.0, motor_tau=0.0, steer_rate=0.0, understeer_k=0.0, wh
 
 def new_state():
     return dict(v_x=0.0, v_y=0.0, r=0.0, w_l=0.0, w_r=0.0, steer=0.0, a_x=0.0, a_y=0.0,
+                lock_r=-1.0,      # 제동으로 바퀴가 잠기기 직전의 요레이트 크기(-1 = 안 잠김)
                 f_l=0.0, f_r=0.0, n_l=0.0, n_r=0.0, s_l=0.0, s_r=0.0)
 
 
@@ -78,6 +81,17 @@ def motor_force(v_nl, w, k, p):
     return f
 
 
+def drive_speed(w, target, dt, p):
+    """슬립 모드가 아닐 때 바퀴 속도 w → 다음 속도. accel_max·brake_decel 0 = 한계 없음(이전 동작)"""
+    d = (target - w) * (1.0 if p['motor_tau'] <= 0 else min(1.0, dt / p['motor_tau']))
+    acc, brk = p['accel_max'] * dt, p['brake_decel'] * dt
+    if brk > 0 and w != 0.0 and target * w <= 0:      # PWM 0(또는 역방향): 잠긴 바퀴가 미끄러지며 일정하게 감속
+        return math.copysign(max(abs(w) - brk, 0.0), w)
+    if brk > 0 and abs(target) < abs(w):              # 같은 방향에서 줄임 [추정: 실측은 PWM 0만]
+        return w + max(-brk, min(brk, d))
+    return w + (max(-acc, min(acc, d)) if acc > 0 else d)
+
+
 def wheel_positions(pose, p):
     """pose=(x, y, yaw) 뒷축 중심 → 뒤왼·뒤오·앞 바퀴 월드 좌표"""
     x, y, yaw = pose
@@ -99,12 +113,19 @@ def model_step(st, cmd, dt, p, pose=None):
     L, b, t2, m = p['wheelbase'], p['com_x'], p['track'] / 2, p['mass']
     delta = st['steer']
     if not p['slip_enable']:
-        a = 1.0 if p['motor_tau'] <= 0 else min(1.0, dt / p['motor_tau'])
-        st['w_l'] += a * (v_l - st['w_l'])
-        st['w_r'] += a * (v_r - st['w_r'])
+        locked = p['brake_decel'] > 0 and p['brake_yaw_gain'] > 0 and all(
+            w != 0.0 and t * w <= 0 for w, t in ((st['w_l'], v_l), (st['w_r'], v_r)))
+        st['w_l'] = drive_speed(st['w_l'], v_l, dt, p)
+        st['w_r'] = drive_speed(st['w_r'], v_r, dt, p)
         v = st['v_x'] = (st['w_l'] + st['w_r']) / 2
-        st['r'] = v * math.tan(delta) / L / (1.0 + p['understeer_k'] * v * v)
-        st['v_y'] = st['r'] * b
+        rk = v * math.tan(delta) / L / (1.0 + p['understeer_k'] * v * v)      # 안 미끄러질 때의 요레이트
+        if locked:
+            # 드리프트: 차는 느려지는데 회전은 잠기기 직전 값 근처로 유지된다. 뒤축이 바깥으로 밀린다
+            st['lock_r'] = abs(st['r']) if st['lock_r'] < 0 else st['lock_r']
+            st['r'] = math.copysign(min(p['brake_yaw_gain'] * abs(rk), max(p['brake_yaw_cap'] * st['lock_r'], abs(rk))), rk)
+        else:
+            st['lock_r'], st['r'] = -1.0, rk
+        st['v_y'] = rk * L - st['r'] * (L - b)        # 앞축 횡속도는 조향 방향대로. 안 잠겼으면 r*b 와 같다
         return st['v_x'], st['v_y'], st['r']
     sc_l, sc_r, sc_f = [floor_scale(x, y, p) for x, y in wheel_positions(pose, p)] if pose else (p['mu_scale'],) * 3
     k = p['drive_force_max'] / 2 / max(abs(x) for x in p['speed_table_mps'])   # 바퀴 하나의 모터
@@ -195,6 +216,18 @@ def _hold(c, secs, dt=0.01):
 _p = dict(PARAMS)
 _o = model_step(new_state(), (0.2, 51, 51), 0.01, _p)
 assert _o[0] == 1.0 and abs(_o[2] - math.tan(0.2) / 0.59) < 1e-9 and abs(_o[1] - _o[2] * 0.3) < 1e-9  # 기본 = 이전 동작
+# 실차 직진(2026-12-11, 100% 2.5초): 1초 0.53m, 2초 1.69m, 총 2.79m
+_q = dict(PARAMS, motor_tau=0.51, accel_max=1.43, brake_decel=1.85, cmd_delay=0.08,
+          speed_table_cmd=[-255.0, 0.0, 255.0], speed_table_mps=[-1.25, 0.0, 1.25])
+_s, _o = run(_q, [(0.0, 0, 0)] * 8 + _hold((0.0, 255, 255), 2.5) + _hold((0.0, 0, 0), 2.0), 0.01)
+_x = np.cumsum(_o[:, 0]) * 0.01
+assert abs(_x[100] - 0.53) < 0.04 and abs(_x[200] - 1.69) < 0.06 and abs(_x[-1] - 2.79) < 0.08 and _o[-1, 0] == 0.0
+# 커브 제동(왼쪽 100% 2초): 드리프트로 제동 중 23.3도 돎(실측). 드리프트가 없으면 약 13도
+_q.update(brake_yaw_gain=2.2, brake_yaw_cap=1.07, understeer_k=0.08)
+_s, _o = run(_q, _hold((0.31, 255, 255), 2.0), 0.01)
+_s, _o = run(_q, _hold((0.31, 0, 0), 1.5), 0.01, _s)
+assert 17 < math.degrees(_o[:, 2].sum() * 0.01) < 26 and _o[-1, 2] == 0.0
+assert _o[20, 1] - _o[20, 2] * 0.3 < -0.05          # 뒤축이 바깥(오른쪽)으로 밀림
 _p.update(slip_enable=True, motor_tau=0.15)
 _s, _o = run(_p, _hold((0.0, 255, 255), 6.0), 0.01)
 assert _o[149, 0] < 0.5 and _o[149, 3] > 3.0      # 최대 PWM 출발: 1.5초에 바퀴는 헛돌고 차체는 느림

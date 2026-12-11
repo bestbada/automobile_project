@@ -10,7 +10,7 @@ from mission1.labels import H, W, pixel
 # ↑ 사진 크기와 '3D 점 → 사진 속 위치' 계산 함수(기준이 되는 식).
 from mission1.memory import Memory
 # ↑ 기억 장치(그물의 답이 바로 들어가는지 확인용).
-from mission1.model import COLS, IMG_H, IMG_W, M_PER_COL, ROWS, Model, loss_fn, sensor_grid, to_output
+from mission1.model import COLS, IMG_H, IMG_W, LI, M_PER_COL, ROWS, Model, loss_fn, sensor_grid, to_output
 # ↑ 시험할 대상들.
 
 torch.manual_seed(0)
@@ -71,8 +71,8 @@ def test_lane_rows_and_columns():
 def test_sensor_grid_direction():
     scan, us = torch.zeros(1, 360), torch.zeros(1, 6)
     # ↑ 아무것도 감지하지 않은 센서값.
-    scan[0, 180] = (2.02 - 0.75) / np.cos(0.19199)
-    # ↑ 정면(0°) 광선이 차 기준 x=2.02m 지점에 맞았다고 한다(라이다는 x=0.75에 있고 11° 숙여져 있다).
+    scan[0, 180] = (2.02 - 0.75) / np.cos(LI['pitch'])
+    # ↑ 정면(0°) 광선이 차 기준 x=2.02m 지점에 맞았다고 한다(라이다는 x=0.75에 있고 LI['pitch']만큼 숙여져 있다).
     scan[0, 180 + 45] = 1.0
     # ↑ 왼쪽 45° 광선이 1m에서 맞았다고 한다.
     scan[0, 180 - 120] = 1.0
@@ -83,7 +83,7 @@ def test_sensor_grid_direction():
     # ↑ 격자 그림 3장.
     assert sorted(map(tuple, np.argwhere(g[0]))) == [(48, 44), (60, 30)]
     # ↑ 정면 2m → 앞뒤 칸 (2.02+1)/0.05=60, 좌우 가운데 칸 30. 왼쪽 45° → 좌우 칸이 30보다 큰 44(왼쪽). 뒤쪽 광선은 없음.
-    assert abs(g[1, 60, 30] - 4 * (0.262 - 1.27 * np.tan(0.19199))) < 1e-4
+    assert abs(g[1, 60, 30] - 4 * (LI['z'] - 1.27 * np.tan(LI['pitch']))) < 1e-4
     # ↑ 높이 그림에는 맞은 높이(라이다 높이에서 숙인 만큼 내려간 값)의 4배가 적혀야 한다.
     assert g[2].sum() > 0 and (np.argwhere(g[2])[:, 1] == int((0.243 + 1.0 + 1.5) / CELL)).all()
     # ↑ 왼쪽 초음파는 y=1.243m 줄(좌우 칸 54)에 표시돼야 한다.

@@ -178,11 +178,11 @@
       <sensor name="camera" type="camera">
         <always_on>1</always_on><visualize>0</visualize><update_rate>30</update_rate>
         <camera name="camera_cam">
-          <horizontal_fov>1.2292</horizontal_fov>
+          <horizontal_fov>1.1898</horizontal_fov>
           <image><width>1024</width><height>576</height><format>R8G8B8</format></image>
           <clip><near>0.02</near><far>50</far></clip>
-          <!-- 잡음은 렌더(EXPOSURE_K 0.35배) 단계에 들어가 자동노출 이득으로 커짐 → 0.007×0.35 -->
-          <noise><type>gaussian</type><mean>0</mean><stddev>0.0025</stddev></noise>
+          <!-- 잡음은 렌더(EXPOSURE_K 0.35배) 단계에 들어가 자동노출 이득으로 커짐. 실측(2026-12-11) C920 σ 약 1.2에 맞춤 -->
+          <noise><type>gaussian</type><mean>0</mean><stddev>0.0008</stddev></noise>
         </camera>
         <plugin name="camera_driver" filename="libgazebo_ros_camera.so">
           <!-- 시뮬 전용 원본 토픽. camera_sim_node(자동노출·역광)가 실차와 같은 camera/image_raw로 발행 -->
@@ -194,7 +194,7 @@
     </link>
     <joint name="camera_link_joint" type="fixed"><parent>chassis</parent><child>camera_link</child></joint>
     <link name="rear_camera_link">
-      <pose>-0.225 0 0.275 0 0.19199 3.14159</pose>
+      <pose>-0.17 0 0.288 0 0.64577 3.14159</pose>
       <inertial>
         <pose>0 0 0 0 0 0</pose>
         <mass>0.05</mass>
@@ -204,7 +204,7 @@
       <sensor name="rear_camera" type="camera">
         <always_on>1</always_on><visualize>0</visualize><update_rate>30</update_rate>
         <camera name="rear_camera_cam">
-          <horizontal_fov>1.2292</horizontal_fov>
+          <horizontal_fov>1.1898</horizontal_fov>
           <image><width>1024</width><height>576</height><format>R8G8B8</format></image>
           <clip><near>0.02</near><far>50</far></clip>
           <noise><type>gaussian</type><mean>0</mean><stddev>0.007</stddev></noise>
@@ -217,7 +217,7 @@
     </link>
     <joint name="rear_camera_link_joint" type="fixed"><parent>chassis</parent><child>rear_camera_link</child></joint>
     <link name="lidar_link">
-      <pose>0.75 0 0.262 0 0.19199 0</pose>
+      <pose>0.75 0 0.265 0 0.15708 0</pose>
       <inertial>
         <pose>0 0 0 0 0 0</pose>
         <mass>0.17</mass>
@@ -227,7 +227,7 @@
       <visual name="lidar_visual"><pose>0 0 -0.0075 0 0 0</pose><geometry><cylinder><radius>0.035</radius><length>0.025</length></cylinder></geometry>
         <material><ambient>0.1 0.1 0.1 1</ambient></material></visual>
       <sensor name="lidar" type="ray">
-        <always_on>1</always_on><visualize>1</visualize><update_rate>5.5</update_rate>
+        <always_on>1</always_on><visualize>1</visualize><update_rate>7.3</update_rate>
         <ray>
           <scan><horizontal><samples>360</samples><resolution>1</resolution>
             <min_angle>-3.14159</min_angle><max_angle>3.14159</max_angle></horizontal></scan>

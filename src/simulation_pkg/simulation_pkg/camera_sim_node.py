@@ -11,11 +11,13 @@
 - 번짐(bloom): 포화된 밝은 영역(창문·신호등) 주변 빛 번짐. 실차 사진(신호등 주변)에서 확인한 현상.
 - 하이라이트 압축(knee): 일반 카메라 톤 곡선처럼 knee 이상 밝기를 부드럽게 눌러 햇빛 구간에서도 선 대비를 남김.
   shortcut: C920 실제 톤 곡선 미측정. 햇빛 드는 실차 영상으로 knee 값 맞출 것.
-- 잡음: 출력 기준 σ≈5(실차 사진 노면 잡음 중앙값 5.0, Gazebo 잡음 약 3.4에 더함).
+- 잡음: 출력 기준 σ≈1.2(2026-12-11 실차 C920 정지 촬영 실측, 대부분 Gazebo 잡음에서 나옴).
+- 영상 지연: latency초 늦게 발행(실측 0.077).
   보정 근거: 실차 주행 사진(skku-sample-dataset, 640x480, 188장) 하단 노면/선/잔디 밝기 중앙값 93/215/166.
   shortcut: 역광 모양·세기, 측광 방식, 반응 속도는 C920 직접 실측 없이 정한 값. 햇빛 드는 실차 영상 생기면 맞출 것.
 """
 import math
+from collections import deque
 import numpy as np
 import cv2
 import rclpy
@@ -25,8 +27,8 @@ from cv_bridge import CvBridge
 from sensor_msgs.msg import Image
 from nav_msgs.msg import Odometry
 
-# 전방 카메라(cle53 model.sdf): 1024x576, hfov 1.2292, 아래로 10도 숙임
-IW, IH, HFOV, PITCH = 1024, 576, 1.2292, 0.17453
+# 전방 카메라(cle53 model.sdf): 1024x576, hfov 1.1898, 아래로 10도 숙임
+IW, IH, HFOV, PITCH = 1024, 576, 1.1898, 0.17453
 FX = IW / 2 / math.tan(HFOV / 2)
 LOW = 8   # 역광은 1/8 해상도로 계산 후 확대
 
@@ -90,10 +92,12 @@ class CameraSimNode(Node):
         p('glare', 1.0)                   # 역광 세기 배율(0이면 끔)
         p('bloom', 0.5)                   # 포화 영역 번짐 세기(0이면 끔)
         p('knee', 255.0)                  # 하이라이트 압축 시작 밝기(255 이상이면 끔). 190 시험에서 이득 확인 못 해 기본 끔(night는 knee 무관하게 통과·이탈 섞임)
-        p('noise', 3.7)                   # 추가 잡음 σ(출력 단위). Gazebo 잡음과 합쳐 실차 σ≈5
+        p('noise', 0.5)                   # 추가 잡음 σ(출력 단위). Gazebo 잡음과 합쳐 실차 σ≈1.2 [실측]
+        p('latency', 0.077)               # 영상 지연(s) [실측]. 0이면 바로 발행
         p('sun_dir', [-0.5, -0.5, -0.7])  # launch가 월드의 sun_light로 덮어씀, set_light.py가 갱신
         p('sun_diffuse', [0.0, 0.0, 0.0])
         self.gain = 1 / self.get_parameter('k').value
+        self.wait = deque()
         self.q = (0.0, 0.0, 0.0, 1.0); self.bridge = CvBridge(); self.rng = np.random.default_rng()
         self.create_subscription(Odometry, 'ego_pose', self.pose_cb, 10)
         self.pub = self.create_publisher(Image, 'camera/image_raw', qos_profile_sensor_data)
@@ -121,7 +125,14 @@ class CameraSimNode(Node):
         meter = float((cv2.cvtColor(out, cv2.COLOR_BGR2GRAY) * METER_W).sum())
         self.gain = float(np.clip(self.gain * (g('target') / max(meter, 1.0)) ** g('ae_rate'), 0.5, g('gain_max')))
         o = self.bridge.cv2_to_imgmsg(out.astype(np.uint8), 'bgr8'); o.header = msg.header
-        self.pub.publish(o)
+        # 영상 지연: 찍은 시각(header.stamp)은 그대로 두고 latency에 가장 가까운 프레임 수만큼 늦게 내보낸다
+        st = lambda h: h.stamp.sec + h.stamp.nanosec * 1e-9
+        self.wait.append(o)
+        out_msg = None
+        while self.wait and st(self.wait[0].header) <= st(o.header) - g('latency') + 1 / 60:
+            out_msg = self.wait.popleft()
+        if out_msg is not None:
+            self.pub.publish(out_msg)
 
 
 def main(args=None):

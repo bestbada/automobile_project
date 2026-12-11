@@ -66,7 +66,7 @@ def test_vehicle_circle():
     for _ in range(2000):
         v.step()
         pts.append(v.pose[:2])
-    r = 0.59 / np.tan(0.45)              # 뒷축 중심 회전 반지름, 왼쪽(+y)이 중심
+    r = 0.59 / np.tan(CFG['vehicle']['max_steer'])              # 뒷축 중심 회전 반지름, 왼쪽(+y)이 중심
     assert np.allclose(np.hypot(*(np.array(pts) - [0, r]).T), r, atol=0.01)
 
 
@@ -86,7 +86,8 @@ def test_controller_sign_and_speed():
     c = Controller(CFG['vehicle'], CFG['controller'], base_params(), 0.1)
     f = lambda y, v=1.0: c(DecisionOutput(np.full(10, y, np.float32), v))
     assert f(0.0)[0] == 0 and f(0.3)[0] < 0 < f(-0.3)[0]
-    assert f(0.0)[1] == 51 and f(0.0, 0.0)[1] == 0 and f(0.0, 9.0)[1] == 76      # v_max 1.5에서 잘림
+    hold = lambda v: [f(0.0, v)[1] for _ in range(40)][-1]                       # 4초 동안 같은 속도 → 정속 PWM
+    assert abs(hold(1.0) - 110) <= 3 and hold(0.0) == 0 and abs(hold(9.0) - 204) <= 6   # 실측 속도표, v_max 1.2에서 잘림
 
 
 def test_controller_brakes_in_slip_mode():
@@ -104,8 +105,8 @@ def test_controller_brakes_in_slip_mode():
                 for _ in range(10):
                     car.step()
             return out
-        drive(1.5, 5)
-        assert abs(car.state.v - 1.5 * k) < 0.2
+        drive(1.2, 5)
+        assert abs(car.state.v - 1.2 * k) < 0.2
         x = car.pose[0]
         pwm = drive(0.0, 3)
         assert min(pwm) < 0 and pwm[-1] == 0 and abs(car.state.v) < 0.02
@@ -125,7 +126,8 @@ def test_lane_follow_finishes(lane):
         log = np.array(env.log)
         s, d = tr.project(log[:, 1:3])
         far = ((s - tr.start_s) % tr.length > 10) & ((s - tr.start_s) % tr.length < tr.length - 1)   # 출발·합류 구간 제외
-        assert np.abs(d - tr.lane_d(lane))[far].max() < 0.12, tr.name
+        # 안쪽 차로의 급커브는 실차 최소 회전 반지름보다 급해 조금 벗어난다
+        assert np.abs(d - tr.lane_d(lane))[far].max() < (0.12 if lane == 1 else 0.25), tr.name
 
 
 def test_judge_failures():

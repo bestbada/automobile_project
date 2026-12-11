@@ -5,7 +5,7 @@ import pytest
 from maps.trackgen import CFG, Reject, check_obstacles, make_track, official_track, place, s_range
 
 TRACKS = [make_track(i) for i in range(200)]
-R_CAR = 0.59 / np.tan(0.45)      # 차 최소 회전 반지름
+R_CAR = 0.59 / np.tan(0.31)      # 차 최소 회전 반지름(실측 왼쪽)
 
 
 def test_same_seed_same_map():
@@ -35,8 +35,9 @@ def test_ccw_and_drivable():
         for lane in (0, 1):
             p = t.line(t.lane_d(lane))
             assert t.lane_pitch / 2 < 1 / np.abs(t.curv).max()
-            r_lane = (1 / np.abs(t.curv).max()) - t.lane_pitch / 2
-            assert r_lane > R_CAR * 1.2, t.name
+            k = t.curv / (1 - t.curv * t.lane_d(lane))
+            # 바깥 차로는 그대로 따라갈 수 있어야 한다. 안쪽 차로는 공식 트랙도 1.60m라 실차가 그대로는 못 따라간다
+            assert 1 / np.abs(k).max() > (R_CAR if lane == 1 else 1.5), t.name
 
 
 def test_stop_lines():

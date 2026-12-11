@@ -30,6 +30,9 @@ def launch_setup(context):
         # gazebo_ros_init: /clock 발행 → sender의 지연·모터 모델이 시뮬 시간으로 돈다(실시간보다 느려도 실차와 같은 시간 척도)
         ExecuteProcess(cmd=['gazebo', '--verbose', world_file, '-s', 'libgazebo_ros_init.so', '-s', 'libgazebo_ros_factory.so',
                             '--ros-args', '--params-file', os.path.join(share, 'config', 'gazebo_params.yaml')],  # /clock 100Hz (-p는 gazebo 로그재생 옵션과 겹침)
+                       # 설치된 모델을 먼저 찾고, 없는 모델을 인터넷에서 찾느라 멈추지 않게 한다
+                       additional_env={'GAZEBO_MODEL_PATH': os.path.join(share, 'models') + ':' + os.environ.get('GAZEBO_MODEL_PATH', ''),
+                                       'GAZEBO_MODEL_DATABASE_URI': ''},
                        output='screen'),
         TimerAction(period=5.0, actions=[
             Node(package='gazebo_ros', executable='spawn_entity.py', output='screen',

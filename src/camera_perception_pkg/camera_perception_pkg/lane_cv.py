@@ -5,8 +5,8 @@ import math
 import numpy as np
 import cv2
 
-# 카메라(model.sdf camera_link): 뒷바퀴축 기준 x 0.16, 높이 0.59, 숙임 10도, 1024x576, hfov 1.2292
-CAM_X, CAM_H, PITCH, IW, IH, HFOV = 0.16, 0.59, 0.17453, 1024, 576, 1.2292
+# 카메라(model.sdf camera_link): 뒷바퀴축 기준 x 0.16, 높이 0.59, 숙임 10도, 1024x576, hfov 1.1898
+CAM_X, CAM_H, PITCH, IW, IH, HFOV = 0.16, 0.59, 0.17453, 1024, 576, 1.1898
 FX = IW / 2 / math.tan(HFOV / 2)
 RES = 0.01                                   # BEV 1px = 1cm
 X0, X1, Y0, Y1 = 0.80, 2.80, -1.60, 1.60     # BEV 범위(전방 0.8~2.8m, 좌우 ±1.6m)
@@ -31,8 +31,8 @@ def _build_map():
 
 
 MAP_U, MAP_V, XS, YS = _build_map()
-# 자체 점검: 전방 2.5m(카메라 기준) 지면 → 이미지 330행 근처 (lane_info_extractor 사다리꼴과 일치)
-_r = int(round((X1 - (CAM_X + 2.5)) / RES)); assert abs(MAP_V[_r, len(YS) // 2] - 330) < 3
+# 자체 점검: 전방 2.5m(카메라 기준) 지면 → 이미지 331행 근처 (lane_info_extractor 사다리꼴과 일치)
+_r = int(round((X1 - (CAM_X + 2.5)) / RES)); assert abs(MAP_V[_r, len(YS) // 2] - 331) < 3
 
 
 def bev(img):

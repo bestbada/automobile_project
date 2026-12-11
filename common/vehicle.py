@@ -12,11 +12,11 @@ SPEC = CFG['vehicle']
 
 
 def base_params(slip=False):
-    """slip=True: 실측 전에 슬립·관성 주행을 시험하기 위한 추정값"""
+    """slip=True: 슬립·관성 주행 시험용 추정값(실측 전 속도표 사용, 2026-12-11 실측은 슬립 없는 쪽에 맞춤)"""
     p = dict(PARAMS)
     p.update(load('src/simulation_pkg/config/vehicle_dynamics.yaml')['simulation_sender_node']['ros__parameters'])
     if slip and not p['slip_enable']:
-        p.update(slip_enable=True, motor_tau=0.15)
+        p.update({k: PARAMS[k] for k in ('cmd_delay', 'speed_table_cmd', 'speed_table_mps', 'steer_rate')}, slip_enable=True, motor_tau=0.15)
     return p
 
 

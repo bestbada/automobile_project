@@ -10,7 +10,7 @@ def test_yellow_means_stop():
     sc['obstacles'] = []
     sc['stops'][0].update(z=.9, flip=False)
     tr = scene_track(sc)
-    p, h = tr.xy(sc['stops'][0]['s'] - 3.0)
+    p, h = tr.xy(sc['stops'][0]['s'] - 2.5)
     for state, want in (('green', GREEN), ('red', RED), ('yellow', RED)):
         for t in sc['stops']:
             t['state'] = 'none'

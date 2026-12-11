@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.join(ROOT, 'src', 'simulation_pkg', 'simulation_pkg')
 import vehicle_model as vm  # noqa: E402
 
 YAML = os.path.join(ROOT, 'src', 'simulation_pkg', 'config', 'vehicle_dynamics.yaml')
-STEER_SIGN, MAX_STEER = -1, 0.45      # sender와 같은 명령→조향각 매핑(shortcut: 직선 가정, 가변저항 실측 후 표로 교체)
+STEER_SIGN, MAX_STEER = -1, 0.31      # sender와 같은 명령→조향각 매핑(shortcut: 직선 가정, 가변저항 실측 후 표로 교체)
 DT = 0.01
 CH = ['enc_fl', 'enc_fr', 'enc_rl', 'enc_rr', 'gyro_z', 'acc_x', 'acc_y']
 NOISE = dict(enc=0.01, gyro_z=0.005, acc=0.05)   # 잔차 정규화(센서 잡음 수준)

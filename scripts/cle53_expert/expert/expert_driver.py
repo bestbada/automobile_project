@@ -12,9 +12,9 @@ from nav_msgs.msg import Odometry
 from interfaces_pkg.msg import MotionCommand
 
 WHEELBASE = 0.59          # CLE53 축간거리(m)
-MAX_STEER = 0.45          # 명령 ±7 ↔ ±0.45rad (simulation_sender_node.map_to_steer)
+MAX_STEER = 0.31          # 명령 ±7 ↔ ±0.31rad (simulation_sender_node와 같은 값)
 STEER_SIGN = -1           # config driving 모드 STEERING=-1: 명령 음수 = 좌회전
-CMD_TO_MPS = 5.0 / 255    # simulation_sender: speed/255 * MAX_SPEED(5)
+SPEED_TABLE = (0, 51, 102, 153, 204, 255), (0, 0.555, 0.98, 1.11, 1.20, 1.25)   # PWM → m/s (vehicle_dynamics.yaml)
 
 
 def steer_cmd(delta):
@@ -22,7 +22,7 @@ def steer_cmd(delta):
     return int(max(-7, min(7, round(STEER_SIGN * delta / MAX_STEER * 7))))
 
 
-assert steer_cmd(0.45) == -7 and steer_cmd(-0.45) == 7 and steer_cmd(0.0) == 0
+assert steer_cmd(MAX_STEER) == -7 and steer_cmd(-MAX_STEER) == 7 and steer_cmd(0.0) == 0
 
 
 class Expert(Node):
@@ -62,7 +62,7 @@ class Expert(Node):
         ahead = (self.idx + np.arange(int(1.5 / self.ds))) % self.n
         c = float(np.max(self.curv[ahead]))
         tgt = self.speed - (self.speed - self.min_speed) * min(1.0, c / 1.0)  # 곡률 1(반경 1m) 이상이면 min_speed
-        ld = max(self.ld_min, self.k * max(self.cur_speed, tgt * CMD_TO_MPS))
+        ld = max(self.ld_min, self.k * max(self.cur_speed, float(np.interp(tgt, *SPEED_TABLE))))
         tp = self.path[(self.idx + int(ld / self.ds)) % self.n]
         alpha = math.atan2(tp[1] - y, tp[0] - x) - yaw
         delta = math.atan2(2 * WHEELBASE * math.sin(alpha), ld)

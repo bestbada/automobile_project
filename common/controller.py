@@ -22,7 +22,11 @@ class Controller:
     def wheel_speed(self, target):
         """모터에 줄 무부하 속도(m/s). 음수 = 역방향(제동)"""
         if not self.p['slip_enable']:
-            return target                                    # 이상적인 차: 명령한 속도가 그대로 나옴
+            # 실측 모델: 모터 시정수만큼 늦게 따라오므로, 원하는 가감속이 나오도록 그만큼 앞질러 명령한다.
+            # 필요한 감속이 크면 0이 되어 바퀴가 잠기며(brake_decel) 선다
+            v = self.est.state.v
+            a = np.clip((target - v) / self.cfg['speed_tau'], -self.cfg['brake_max'], self.cfg['accel_max'])
+            return 0.0 if target <= 0.02 else max(0.0, v + a * self.p['motor_tau'])
         v, m = self.est.state.v, self.p['mass']
         if target <= 0.02 and v < 0.05:
             return 0.0

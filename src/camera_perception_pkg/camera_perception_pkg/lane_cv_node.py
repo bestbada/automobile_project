@@ -4,6 +4,7 @@ motion_planner_node가 그대로 쓰도록 경로를 lane_info_extractor ROI 픽
 motion_planner는 경로가 안 오면 직전 경로를 차량 좌표 그대로 유지해서, 급커브에서 선이 시야 밖으로 나가면
 조향이 한쪽에 고정돼 이탈했음(track_real 0.6바퀴 지점)."""
 import math
+import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, qos_profile_sensor_data
@@ -12,8 +13,9 @@ from sensor_msgs.msg import Image
 from interfaces_pkg.msg import PathPlanningResult, MotionCommand
 from .lane_cv import LaneDetector, IW, IH
 
-# 명령값 → 차량 이동 추정(검출기 예측용). 시뮬: 속도 cmd/255*5 m/s, 조향 cmd ±7 ↔ ±0.45rad, 음수=좌
-WHEELBASE, MAX_STEER, STEER_SIGN, CMD_TO_MPS = 0.59, 0.45, -1, 5.0 / 255
+# 명령값 → 차량 이동 추정(검출기 예측용). 조향 cmd ±7 ↔ ±0.31rad(음수=좌), 속도는 PWM별 실측표(2026-12-11, vehicle_dynamics.yaml과 같은 값)
+WHEELBASE, MAX_STEER, STEER_SIGN = 0.59, 0.31, -1
+SPEED_TABLE = (0, 51, 102, 153, 204, 255), (0, 0.555, 0.98, 1.11, 1.20, 1.25)
 # motion_planner_node.roi_to_vehicle의 역변환
 CAM_X, BEV_FAR, BEV_NEAR, BEV_H, ROI_CUT, PX_PER_M, IMG_CX = 0.16, 2.5, 0.85, 576, 300, 410 / 0.866, 512
 
@@ -36,7 +38,8 @@ class LaneCvNode(Node):
     def cb(self, msg):
         t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         dt = 0.0 if self.last_t is None else min(max(t - self.last_t, 0.0), 0.5); self.last_t = t
-        v = (self.cmd.left_speed + self.cmd.right_speed) / 2 * CMD_TO_MPS * self.speed_scale
+        pwm = (self.cmd.left_speed + self.cmd.right_speed) / 2
+        v = math.copysign(float(np.interp(abs(pwm), *SPEED_TABLE)), pwm) * self.speed_scale
         delta = STEER_SIGN * self.cmd.steering / 7 * MAX_STEER
         img = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
         if img.shape[:2] != (IH, IW):   # BEV 변환은 시뮬 카메라(1024x576, model.sdf) 기준 → 다른 해상도면 결과가 틀림

@@ -17,7 +17,10 @@ setup(
         ('share/' + package_name, ['package.xml']),
         (os.path.join('share', package_name,'launch'), glob('launch/*')),
         (os.path.join('share', package_name,'worlds'), glob('worlds/*')),
-        (os.path.join('share', package_name, 'models', 'cle53'), glob('models/cle53/*')),
+        # 차·트랙·바닥 모델을 폴더째 설치(안 하면 다른 PC에서 매트가 안 보인다)
+        *[(os.path.join('share', package_name, d), [os.path.join(d, f) for f in fs])
+          for m in ('cle53', 'race_track_real', 'lobby_floor', 'lobby_window')
+          for d, _, fs in os.walk(os.path.join('models', m)) if fs],
         (os.path.join('share', package_name, 'config'), glob('config/*.yaml')),
         (os.path.join('share', package_name, 'data'), ['simulation_pkg/data/sim.pt']),  # yolov8_node 기본 모델
     ],

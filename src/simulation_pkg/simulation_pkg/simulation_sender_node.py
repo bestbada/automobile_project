@@ -24,7 +24,7 @@ from simulation_pkg.vehicle_model import PARAMS, model_step, new_state, sensors
 
 STEER = set.STEERING
 DIRECT = set.DIRECTION
-MAX_STEER = 0.45  # 명령 ±7 ↔ 바퀴 ±0.45rad
+MAX_STEER = 0.31  # 명령 ±7 ↔ 바퀴 ±0.31rad [실측 2026-12-11]
 DT = 0.01         # 발행 주기(s, 시뮬 시간)
 
 

@@ -32,7 +32,7 @@ COLS, ROWS = IMG_W // 4, IMG_H // 4
 MEAN, STD = np.float32([0.485, 0.456, 0.406]), np.float32([0.229, 0.224, 0.225])
 # ↑ ImageNet 사진의 색 평균·퍼짐(빨·초·파). 미리 배운 그물이 익숙한 숫자 범위로 맞추는 데 쓴다.
 LI = P['lidar']
-# ↑ 라이다 설정(x 0.75, z 0.262, pitch 0.19199, fov 1.75라디안≈100°).
+# ↑ 라이다 설정(x 0.75, z 0.265, pitch 0.15708, fov 1.75라디안≈100°).
 DEPTH = (LANE_X - CAM['x']) * np.cos(CAM['pitch']) + CAM['z'] * np.sin(CAM['pitch'])
 # ↑ 차선 점 10곳(바닥)이 카메라가 보는 방향으로 얼마나 멀리 있는지(m). labels.pixel의 fwd와 같은 식.
 M_PER_COL = torch.tensor(DEPTH / FOCAL * W / COLS, dtype=torch.float32)
