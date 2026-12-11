@@ -12,6 +12,8 @@ from cv_bridge import CvBridge
 from sensor_msgs.msg import Image
 from std_msgs.msg import Float32MultiArray
 from interfaces_pkg.msg import PathPlanningResult, MotionCommand
+from . import lane_cv as L
+from .dash_odom import SIDE, DashOdom, beside, dash_ends, visible_mask
 from .lane_cv import LaneDetector, IW, IH
 from .rear_lane import TurnCheck, rear_lane
 
@@ -24,6 +26,9 @@ CAM_X, BEV_FAR, BEV_NEAR, BEV_H, ROI_CUT, PX_PER_M, IMG_CX = 0.16, 2.5, 0.85, 57
 
 def vehicle_to_roi(fwd, left):
     return IMG_CX - left * PX_PER_M, (CAM_X + BEV_FAR - fwd) / (BEV_FAR - BEV_NEAR) * BEV_H - ROI_CUT
+
+
+SEEN = visible_mask(L.MAP_U, L.MAP_V, IW, 500)      # 500행 아래는 라이다가 가림
 
 
 class LaneCvNode(Node):
@@ -40,8 +45,9 @@ class LaneCvNode(Node):
         self.create_subscription(Image, 'camera/image_raw', self.cb, newest)
         # 후방 카메라: 지나온 차선으로 차의 위치·방향과 회전을 확인(주행에는 아직 쓰지 않음)
         #   rear_lane 토픽 = [차로 중심에서 벗어난 거리 m(+왼쪽), 차로와 차의 방향 차이 rad(+왼쪽),
-        #     약 3초 동안 실제로 돈 각도 - 명령한 각도 rad(+면 왼쪽으로 더 돎), 회전 비율(최근 20초 실제 ÷ 명령)]. 모르는 값은 NaN
-        self.turn = TurnCheck()
+        #     약 3초 동안 실제로 돈 각도 - 명령한 각도 rad(+면 왼쪽으로 더 돎), 회전 비율(최근 20초 실제 ÷ 명령),
+        #     거리 비율(점선으로 잰 실제 거리 ÷ 명령으로 추정한 거리)]. 모르는 값은 NaN
+        self.turn = TurnCheck(); self.odom = DashOdom()
         self.dist = self.cmd_yaw = self.v_est = self.st_est = 0.0   # 명령으로 추정한 거리·회전·속도·조향각
         self.target = (0.0, 0.0)                                    # 직전 화면 때의 명령(지연만큼 늦게 적용)
         self.rear_pub = self.create_publisher(Float32MultiArray, 'rear_lane', QoSProfile(depth=1))
@@ -59,7 +65,8 @@ class LaneCvNode(Node):
                                     throttle_duration_sec=2.0)
             return
         ctr = self.det.detect(img, dx=v * dt, dyaw=v * math.tan(delta) / WHEELBASE * dt)
-        self.move(dt, delta, v)
+        ends = [] if ctr is None else self.front_ends(img, ctr)
+        self.move(dt, delta, v, ends)
         if ctr is not None:
             self.turn.front(self.dist, ctr, self.cmd_yaw)
         if ctr is None:
@@ -73,16 +80,30 @@ class LaneCvNode(Node):
             out.x_points.append(x); out.y_points.append(y)
         self.pub.publish(out)
 
-    def move(self, dt, delta, v):
+    def front_ends(self, img, ctr):
+        """앞 화면에서 중앙 점선(차로 중심에서 왼쪽 SIDE)의 끝 [(x, y, 종류)]"""
+        out = []
+        for r, c, k in dash_ends(L.line_mask(L.bev(img)), SEEN):
+            x, y = L.X1 - r * L.RES, L.Y1 - c * L.RES
+            if abs(beside(ctr, x, y) - SIDE) < 0.10:
+                out.append((x, y, k))
+        return out
+
+    def move(self, dt, delta, v, ends):
         """명령대로라면 차가 얼마나 가고 돌았을지 누적한다. 값은 실측(vehicle_dynamics.yaml과 같음):
         조향 1.2rad/s, 속도 시정수 0.51s, 가속 1.43·감속 1.85m/s², 오른쪽 1.085배, 언더스티어 0.08"""
         goal, vt = self.target
         self.target = (delta, v)
+        est = turn = 0.0
         for _ in range(round(dt / 0.01)):
             self.st_est += max(-0.012, min(0.012, goal - self.st_est))
             self.v_est += max(-0.0185, min(0.0143, (vt - self.v_est) * 0.01 / 0.51))
-            self.dist += self.v_est * 0.01
-            self.cmd_yaw += self.yaw_rate() * 0.01
+            est += self.v_est * 0.01
+            turn += self.yaw_rate() * 0.01
+        # 점선 끝으로 실제 거리를 재서 고친다. 같은 조향이면 돈 각도는 달린 거리에 비례하므로 회전도 같은 비율로 고친다
+        d = self.odom.step(ends, est, turn * self.odom.gain)
+        self.dist += d
+        self.cmd_yaw += turn * d / est if est > 0 else 0.0
 
     def yaw_rate(self):
         d = self.st_est * (1.085 if self.st_est < 0 else 1.0)
@@ -95,8 +116,9 @@ class LaneCvNode(Node):
         off, head, back = r
         t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         ahead = max(-0.3, min(0.3, t - self.last_t))      # 전방 화면은 지연돼 들어오므로 그 시각 차이만큼 더 간 것으로 본다
-        q = self.turn.rear(t, self.dist + self.v_est * ahead, head, back, self.cmd_yaw + self.yaw_rate() * ahead)
-        self.rear_pub.publish(Float32MultiArray(data=[off, head, *(q or (math.nan, math.nan))]))
+        k = self.odom.gain * ahead
+        q = self.turn.rear(t, self.dist + self.v_est * k, head, back, self.cmd_yaw + self.yaw_rate() * k)
+        self.rear_pub.publish(Float32MultiArray(data=[off, head, *(q or (math.nan, math.nan)), self.odom.gain]))
 
 
 def main(args=None):
