@@ -6,6 +6,7 @@
 slip_enable=false: 바퀴 = 차체, 운동학 자전거 모델. 속도 = 1차 지연(motor_tau) + 가속 한계(accel_max, 헛돎) +
   정지 감속(brake_decel, PWM 0이면 바퀴가 잠겨 미끄러져 섬). 2026-12-11 실차 직진에 평균 1.2cm로 맞음(차체 움직임 기준).
   커브에서 PWM 0: 잠긴 뒷바퀴가 옆으로 밀려 드리프트한다(brake_yaw_gain·brake_yaw_cap). 앞바퀴는 굴러서 앞축은 조향 방향으로만 간다.
+  오른쪽은 같은 명령에서 더 꺾이고(steer_right_gain), 꺾은 채 출발하면 가속 한계가 낮다(accel_turn_k). 대조 시험: tests/test_real_car.py
 slip_enable=true (모든 슬립):
   뒷바퀴 좌·우 각각: 모터(DC 토크-속도 직선) ↔ 바퀴 관성 ↔ 접지력 mu(s)·N·바닥배율
     제동: brake_mode=coast(PWM 0이면 모터 힘 0, 같은 방향 PWM은 감속 못 함, 역PWM은 역전 제동) / brake
@@ -26,7 +27,8 @@ H_MAX = 0.001     # 슬립 모델 하위 스텝 최대 길이(s)
 V_EPS = 0.05      # 슬립 분모 하한(m/s)
 V_DYN = 0.3       # 이 속도 미만은 운동학 횡 모델
 
-PARAMS = dict(cmd_delay=0.0, motor_tau=0.0, accel_max=0.0, brake_decel=0.0, brake_yaw_gain=0.0, brake_yaw_cap=1.0, steer_rate=0.0, understeer_k=0.0, wheelbase=0.59, com_x=0.3,
+PARAMS = dict(cmd_delay=0.0, motor_tau=0.0, accel_max=0.0, brake_decel=0.0, brake_yaw_gain=0.0, brake_yaw_cap=1.0, steer_rate=0.0, understeer_k=0.0,
+              steer_right_gain=1.0, accel_turn_k=0.0, wheelbase=0.59, com_x=0.3,
               speed_table_cmd=[-255.0, 0.0, 255.0], speed_table_mps=[-5.0, 0.0, 5.0],
               slip_enable=False, mass=27.62, drive_frac=0.5, drive_force_max=138.0,
               mu_peak=0.6, s_peak=0.15, mu_slide=0.08, c_rr=0.03, mu_lat=0.6,
@@ -81,10 +83,11 @@ def motor_force(v_nl, w, k, p):
     return f
 
 
-def drive_speed(w, target, dt, p):
-    """슬립 모드가 아닐 때 바퀴 속도 w → 다음 속도. accel_max·brake_decel 0 = 한계 없음(이전 동작)"""
+def drive_speed(w, target, dt, p, acc_scale=1.0):
+    """슬립 모드가 아닐 때 바퀴 속도 w → 다음 속도. accel_max·brake_decel 0 = 한계 없음(이전 동작).
+    acc_scale: 커브에서 가속 한계를 줄이는 배율(accel_turn_k)"""
     d = (target - w) * (1.0 if p['motor_tau'] <= 0 else min(1.0, dt / p['motor_tau']))
-    acc, brk = p['accel_max'] * dt, p['brake_decel'] * dt
+    acc, brk = p['accel_max'] * acc_scale * dt, p['brake_decel'] * dt
     if brk > 0 and w != 0.0 and target * w <= 0:      # PWM 0(또는 역방향): 잠긴 바퀴가 미끄러지며 일정하게 감속
         return math.copysign(max(abs(w) - brk, 0.0), w)
     if brk > 0 and abs(target) < abs(w):              # 같은 방향에서 줄임 [추정: 실측은 PWM 0만]
@@ -111,12 +114,15 @@ def model_step(st, cmd, dt, p, pose=None):
     else:
         st['steer'] = target_steer
     L, b, t2, m = p['wheelbase'], p['com_x'], p['track'] / 2, p['mass']
-    delta = st['steer']
+    # 조향 모터·가변저항: 같은 명령에서 오른쪽(음수)이 왼쪽보다 더 꺾인다(steer_right_gain). st['steer']는 명령 기준 각도 그대로 둔다
+    delta = st['steer'] * (p['steer_right_gain'] if st['steer'] < 0 else 1.0)
     if not p['slip_enable']:
+        # 꺾은 채 출발하면 직진보다 더 헛돌아 가속 한계가 낮다(IMU·요레이트 실측). 0.3 밑으로는 안 내린다
+        acc_scale = max(0.3, 1.0 - p['accel_turn_k'] * abs(math.tan(delta)))
         locked = p['brake_decel'] > 0 and p['brake_yaw_gain'] > 0 and all(
             w != 0.0 and t * w <= 0 for w, t in ((st['w_l'], v_l), (st['w_r'], v_r)))
-        st['w_l'] = drive_speed(st['w_l'], v_l, dt, p)
-        st['w_r'] = drive_speed(st['w_r'], v_r, dt, p)
+        st['w_l'] = drive_speed(st['w_l'], v_l, dt, p, acc_scale)
+        st['w_r'] = drive_speed(st['w_r'], v_r, dt, p, acc_scale)
         v = st['v_x'] = (st['w_l'] + st['w_r']) / 2
         rk = v * math.tan(delta) / L / (1.0 + p['understeer_k'] * v * v)      # 안 미끄러질 때의 요레이트
         if locked:

@@ -12,12 +12,17 @@ class Controller:
         self.L, self.max_steer, self.v_max = spec['wheelbase'], spec['max_steer'], spec['v_max']
         self.cfg, self.p, self.n = cfg, params, round(dt / H)
         self.est = Vehicle(0.0, 0.0, 0.0, params)
+        self.moved = (0.0, 0.0)
         self.k2 = params['drive_force_max'] / max(abs(v) for v in params['speed_table_mps'])   # 모터 힘(N) / 속도차(m/s)
 
     def steer_rad(self, path_y, v):
         x = np.clip(self.cfg['lookahead_k'] * v, *self.cfg['lookahead'])
         y = np.interp(x, np.r_[0, PATH_X], np.r_[0, path_y])
         return np.arctan2(2 * self.L * y, x * x + y * y)
+
+    def odometry(self):
+        """직전 호출 동안 추정한 이동 거리(m)와 돈 각도(rad). 대회 때는 엔코더·IMU가 없어 mission1/memory.py가 이 값을 쓴다"""
+        return self.moved
 
     def wheel_speed(self, target):
         """모터에 줄 무부하 속도(m/s). 음수 = 역방향(제동)"""
@@ -40,10 +45,16 @@ class Controller:
     def __call__(self, d):
         """DecisionOutput → (조향 명령 -7~7 음수=좌, PWM). dt마다 한 번씩 부른다"""
         target = float(np.clip(d.v_target, 0, self.v_max))
-        steer = int(np.clip(round(-self.steer_rad(d.path_y, target) / self.max_steer * 7), -7, 7))
+        rad = self.steer_rad(d.path_y, target)
+        if rad < 0:                               # 조향 가변저항 [실측]: 같은 명령에서 오른쪽이 더 꺾이므로 그만큼 작게 명령한다
+            rad /= self.p['steer_right_gain']
+        steer = int(np.clip(round(-rad / self.max_steer * 7), -7, 7))
         w = self.wheel_speed(target if target > 0.02 else 0.0)
         pwm = int(round(np.interp(w, self.p['speed_table_mps'], self.p['speed_table_cmd'])))
         self.est.command(steer, pwm)
+        x0, y0, a0 = self.est.pose
         for _ in range(self.n):
             self.est.step()
+        x1, y1, a1 = self.est.pose
+        self.moved = float(np.hypot(x1 - x0, y1 - y0)), float(a1 - a0)
         return steer, pwm

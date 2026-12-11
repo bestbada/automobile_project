@@ -90,6 +90,17 @@ def test_controller_sign_and_speed():
     assert abs(hold(1.0) - 110) <= 3 and hold(0.0) == 0 and abs(hold(9.0) - 204) <= 6   # 실측 속도표, v_max 1.2에서 잘림
 
 
+def test_controller_odometry():
+    c = Controller(CFG['vehicle'], CFG['controller'], base_params(), 0.1)      # 엔코더·IMU 없이 추정한 이동
+    car, got = Vehicle(0, 0, 0), np.zeros(2)
+    for _ in range(40):
+        car.command(*c(DecisionOutput(np.linspace(0, .6, 10, dtype=np.float32), 0.8)))
+        got += c.odometry()
+        for _ in range(10):
+            car.step()
+    assert abs(got[0] - 0.8 * 4) < 0.6 and got[1] > 0.5 and abs(got[1] - car.pose[2]) < 0.1
+
+
 def test_controller_brakes_in_slip_mode():
     for k in (0.9, 1.0, 1.1):                            # 실제 차가 제어기 생각보다 느리거나 빨라도
         p = base_params(True)

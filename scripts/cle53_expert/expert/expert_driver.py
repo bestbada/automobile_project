@@ -13,16 +13,18 @@ from interfaces_pkg.msg import MotionCommand
 
 WHEELBASE = 0.59          # CLE53 축간거리(m)
 MAX_STEER = 0.31          # 명령 ±7 ↔ ±0.31rad (simulation_sender_node와 같은 값)
+STEER_RIGHT_GAIN = 1.085  # 같은 명령에서 오른쪽이 더 꺾임 [실측] (vehicle_dynamics.yaml과 같은 값)
 STEER_SIGN = -1           # config driving 모드 STEERING=-1: 명령 음수 = 좌회전
 SPEED_TABLE = (0, 51, 102, 153, 204, 255), (0, 0.555, 0.98, 1.11, 1.20, 1.25)   # PWM → m/s (vehicle_dynamics.yaml)
 
 
 def steer_cmd(delta):
     """조향각(rad, +좌) → 정수 명령"""
+    delta = delta / STEER_RIGHT_GAIN if delta < 0 else delta
     return int(max(-7, min(7, round(STEER_SIGN * delta / MAX_STEER * 7))))
 
 
-assert steer_cmd(MAX_STEER) == -7 and steer_cmd(-MAX_STEER) == 7 and steer_cmd(0.0) == 0
+assert steer_cmd(MAX_STEER) == -7 and steer_cmd(-MAX_STEER * STEER_RIGHT_GAIN) == 7 and steer_cmd(0.0) == 0
 
 
 class Expert(Node):
