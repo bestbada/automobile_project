@@ -84,3 +84,12 @@ tail -1 scripts/cle53_expert/results/summary.txt
 
 ## 5. 과제 제출
 시뮬레이션을 실행해서 차량이 한바퀴 주행하는 영상 촬영해서 eX-campus 과제 및 평가 탭에서 [온라인 과제 제출] 항목에 제출해주세요.
+
+## 코드 지도 (graphify)
+
+`graphify-out/`에 코드와 문서의 관계를 정리한 지식 그래프가 들어 있습니다.
+
+- 보기: `graphify-out/graph.html`을 브라우저로 열기(설치 필요 없음), 요약은 `graphify-out/GRAPH_REPORT.md`
+- 이어서 쓰기: `uv tool install graphifyy` 후 이 폴더에서 `graphify query "질문"`
+- 코드를 고친 뒤 갱신: `graphify update .`(코드만, 무료). 문서까지 갱신하려면 Claude Code에서 `/graphify . --update`
+- 이미지 43개와 영상 1개는 그래프에서 뺐습니다.
