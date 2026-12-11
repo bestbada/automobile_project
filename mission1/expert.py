@@ -11,7 +11,7 @@ from maps.trackgen import CFG as TRACK_CFG
 
 E, SPEC = load('mission1/expert.yaml'), CFG['vehicle']
 HALF, FRONT, REAR = SPEC['width'] / 2, SPEC['front'], SPEC['rear']
-MIRROR = SPEC['mirror']
+MIRROR, PANEL = SPEC['mirror'], SPEC['panel']
 A = np.linspace(0, 4.0, 81)              # 앞으로 볼 거리
 
 
@@ -44,9 +44,11 @@ def lane_target(track, s, lane, obstacles):
     sw = swing(k)
     d = track.lane_d(lane) + np.sign(k) * sw / 2
     out_l, out_r = (sw, 0.0) if k < 0 else (0.0, sw)     # 왼쪽·오른쪽으로 더 튀어나오는 길이
-    # 장애물 쪽으로 필요한 반폭: 앞 모서리와 사이드미러 중 더 튀어나오는 쪽
+    # 장애물 쪽으로 필요한 반폭: 앞 모서리·사이드미러·아크릴판 중 가장 튀어나오는 쪽
     ms = swing(k, **MIRROR)
     need_l, need_r = (max(HALF + o, MIRROR['y'] + (ms if o else 0.0)) for o in (out_l, out_r))
+    # 오른쪽은 아크릴판이 더 튀어나옴
+    need_r = max(need_r, PANEL['y'] + (swing(k, PANEL['x'][1], PANEL['y']) if out_r else 0.0))
     for _, _, lo, hi in obstacles:
         if lane == 0 and lo + hi < 0:
             d = max(d, hi + need_r + E['side_gap'])
