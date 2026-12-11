@@ -55,7 +55,7 @@ def test_obstacle_remembered_and_moved():
     # 앞 1.5m에 본 장애물이 1m 달린 뒤 안 보여도 0.5m 앞에 남고, 3초 뒤 사라진다
     m = Memory()
     for k in range(2):
-        o = m.update(see(cell=(50, 30)), 0.0, 0.0, k * 0.1)
+        o = m.update(see(cell=(50, 50)), 0.0, 0.0, k * 0.1)
     p0 = cells_to_points(o.occ_grid)[0]
     p1 = cells_to_points(m.update(see(), 1.0, 0.0, 1.0).occ_grid)
     assert len(p1) == 1 and np.abs(p1[0] - (p0 - [1.0, 0.0])).max() < 0.051
@@ -67,5 +67,5 @@ def test_obstacle_remembered_and_moved():
 
 def test_single_flash_ignored():
     m = Memory()
-    assert not m.update(see(cell=(50, 30)), 0.0, 0.0, 0.0).occ_grid.any()
+    assert not m.update(see(cell=(50, 50)), 0.0, 0.0, 0.0).occ_grid.any()
     assert not m.update(see(), 0.0, 0.0, 0.1).occ_grid.any()

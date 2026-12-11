@@ -10,7 +10,7 @@ from mission1.labels import H, W, pixel
 # ↑ 사진 크기와 '3D 점 → 사진 속 위치' 계산 함수(기준이 되는 식).
 from mission1.memory import Memory
 # ↑ 기억 장치(그물의 답이 바로 들어가는지 확인용).
-from mission1.model import COLS, IMG_H, IMG_W, LI, M_PER_COL, ROWS, Model, loss_fn, sensor_grid, to_output
+from mission1.model import COLS, IMG_H, IMG_W, LANE_Y_AT, LI, ROWS, Model, lane_col, loss_fn, sensor_grid, to_output
 # ↑ 시험할 대상들.
 
 torch.manual_seed(0)
@@ -61,9 +61,12 @@ def test_lane_rows_and_columns():
     # ↑ 시험할 좌우 위치들.
     uv, _ = pixel(np.c_[LANE_X, y, np.zeros(10)])
     # ↑ 기준 식으로 구한 사진 속 위치.
-    assert np.allclose(NET.lane_at[0, :, 0, 1].numpy(), uv[:, 1] / H * 2 - 1, atol=1e-5)
+    c = uv[:, 0] / W * COLS
+    k = np.round(c - .5).astype(int)
+    p, _ = pixel(np.c_[LANE_X, LANE_Y_AT.numpy()[range(10), k], np.zeros(10)])
+    assert np.allclose(NET.lane_at[0, range(10), k].numpy(), p / [W, H] * 2 - 1, atol=1e-4)
     # ↑ 그물이 뽑는 행이 차선 점 바닥이 찍히는 행과 같아야 한다.
-    assert np.allclose((COLS / 2 - uv[:, 0] / W * COLS) * M_PER_COL.numpy(), y, atol=1e-4)
+    assert np.allclose(lane_col(torch.tensor(y, dtype=torch.float32)).numpy(), c, atol=1e-3)
     # ↑ 사진 속 가로 위치를 y로 되돌리면 원래 y가 나와야 한다(오차 0.1mm 이내).
 
 
@@ -75,17 +78,17 @@ def test_sensor_grid_direction():
     # ↑ 정면(0°) 광선이 차 기준 x=2.02m 지점에 맞았다고 한다(라이다는 x=0.75에 있고 LI['pitch']만큼 숙여져 있다).
     scan[0, 180 + 45] = 1.0
     # ↑ 왼쪽 45° 광선이 1m에서 맞았다고 한다.
-    scan[0, 180 - 120] = 1.0
+    scan[0, 180 - 178] = 1.0
     # ↑ 오른쪽 뒤 120° 광선(±100° 밖이라 버려져야 한다).
     us[0, 1] = 1.0
     # ↑ 왼쪽 초음파(위치 x 0.39, y 0.243, 왼쪽을 봄)가 1m에서 감지했다고 한다.
     g = sensor_grid(scan, us)[0].numpy()
     # ↑ 격자 그림 3장.
-    assert sorted(map(tuple, np.argwhere(g[0]))) == [(48, 44), (60, 30)]
-    # ↑ 정면 2m → 앞뒤 칸 (2.02+1)/0.05=60, 좌우 가운데 칸 30. 왼쪽 45° → 좌우 칸이 30보다 큰 44(왼쪽). 뒤쪽 광선은 없음.
-    assert abs(g[1, 60, 30] - 4 * (LI['z'] - 1.27 * np.tan(LI['pitch']))) < 1e-4
+    assert sorted(map(tuple, np.argwhere(g[0]))) == [(48, 64), (60, 50)]
+    # ↑ 정면 2m → 앞뒤 칸 (2.02+1)/0.05=60, 좌우 가운데 칸 50. 왼쪽 45° → 좌우 칸이 50보다 큰 64(왼쪽). 뒤쪽 광선은 없음.
+    assert abs(g[1, 60, 50] - 4 * (LI['z'] - 1.27 * np.tan(LI['pitch']))) < 1e-4
     # ↑ 높이 그림에는 맞은 높이(라이다 높이에서 숙인 만큼 내려간 값)의 4배가 적혀야 한다.
-    assert g[2].sum() > 0 and (np.argwhere(g[2])[:, 1] == int((0.243 + 1.0 + 1.5) / CELL)).all()
+    assert g[2].sum() > 0 and (np.argwhere(g[2])[:, 1] == int((0.243 + 1.0 + 2.5) / CELL)).all()
     # ↑ 왼쪽 초음파는 y=1.243m 줄(좌우 칸 54)에 표시돼야 한다.
 
 

@@ -9,10 +9,13 @@
       <inertial>
         <pose>0.3 0 0.25 0 0 0</pose>
         <mass>27.62</mass>
-        <inertia><ixx>0.768987</ixx><ixy>0</ixy><ixz>0</ixz><iyy>2.449434</iyy><iyz>0</iyz><izz>2.83128</izz></inertia>
+        <!-- [수정 2026-12-11] 이유: planar_move가 바퀴·센서에도 차체와 같은 속도만 줘서(회전에 따른 옆 속도는 안 줌) 이 부품들이 회전을 붙잡아
+             명령보다 10% 덜 돌았다(ΣIzz/(ΣIzz+Σmr²)=0.896, 실제와 일치) → izz를 2.83128에서 100배로. 회전은 모델이 정하므로 움직임에는 다른 영향 없음 -->
+        <inertia><ixx>0.768987</ixx><ixy>0</ixy><ixz>0</ixz><iyy>2.449434</iyy><iyz>0</iyz><izz>283.128</izz></inertia>
       </inertial>
       <!-- [수정 2026-12-10] 이유: 뒤쪽 대각선 초음파 2개가 이 충돌 상자 안에 묻혀 항상 2cm로 나왔다 → 상자 뒤끝을 x -0.18에서 -0.14로 4cm 줄임(앞끝 0.45는 그대로). 이전: 중심 0.135, 길이 0.63 -->
-      <collision name="body_rear_collision"><pose>0.155 0 0.205 0 0 0</pose><geometry><box><size>0.59 0.5 0.29</size></box></geometry></collision>
+      <!-- 윗면 0.35 → 0.30: 실차 라이다는 바로 뒤만 가리고 차체 위로 뒤를 보는데, 시뮬에서는 이 상자에 막혔다 -->
+      <collision name="body_rear_collision"><pose>0.155 0 0.18 0 0 0</pose><geometry><box><size>0.59 0.5 0.24</size></box></geometry></collision>
       <collision name="body_hood_collision"><pose>0.6 0 0.115 0 0 0</pose><geometry><box><size>0.3 0.5 0.11</size></box></geometry></collision>
       <collision name="body_nose_collision"><pose>0.75 0 0.115 1.5708 0 0</pose><geometry><cylinder><radius>0.06</radius><length>0.5</length></cylinder></geometry></collision>
       <!-- 오른쪽 아크릴판 [실측 2026-12-11]: 정면 카메라(x 0.16)부터 앞으로 37cm, 차체 면(y -0.245)에서 6cm 튀어나옴, 높이 0.265 -->
@@ -171,7 +174,8 @@
         <dynamics><damping>0.01</damping><friction>0.0</friction></dynamics></axis>
     </joint>
     <link name="camera_link">
-      <pose>0.16 0 0.59 0 0.17453 0</pose>
+      <!-- 좌우 4.4도(왼쪽): 실차 카메라 화면 중앙이 차 정면보다 왼쪽을 봄[실측 2026-12-11]. mission1/sim2d.yaml, lane_cv.py와 같은 값 -->
+      <pose>0.16 0 0.59 0 0.17453 0.0773</pose>
       <inertial>
         <pose>0 0 0 0 0 0</pose>
         <mass>0.05</mass>
@@ -210,7 +214,7 @@
           <horizontal_fov>1.1898</horizontal_fov>
           <image><width>1024</width><height>576</height><format>R8G8B8</format></image>
           <clip><near>0.02</near><far>50</far></clip>
-          <noise><type>gaussian</type><mean>0</mean><stddev>0.007</stddev></noise>
+          <noise><type>gaussian</type><mean>0</mean><stddev>0.0008</stddev></noise>
         </camera>
         <plugin name="rear_camera_driver" filename="libgazebo_ros_camera.so">
           <camera_name>rear_camera</camera_name>
@@ -220,7 +224,7 @@
     </link>
     <joint name="rear_camera_link_joint" type="fixed"><parent>chassis</parent><child>rear_camera_link</child></joint>
     <link name="lidar_link">
-      <pose>0.75 0 0.265 0 0.15708 0</pose>
+      <pose>0.75 0 0.265 0 0.16144 0</pose>
       <inertial>
         <pose>0 0 0 0 0 0</pose>
         <mass>0.17</mass>
@@ -232,10 +236,10 @@
       <sensor name="lidar" type="ray">
         <always_on>1</always_on><visualize>1</visualize><update_rate>7.3</update_rate>
         <ray>
-          <scan><horizontal><samples>360</samples><resolution>1</resolution>
+          <scan><horizontal><samples>1080</samples><resolution>1</resolution>
             <min_angle>-3.14159</min_angle><max_angle>3.14159</max_angle></horizontal></scan>
-          <range><min>0.15</min><max>12.0</max><resolution>0.005</resolution></range>
-          <noise><type>gaussian</type><mean>0</mean><stddev>0.01</stddev></noise>
+          <range><min>0.09</min><max>25.0</max><resolution>0.005</resolution></range>
+          <noise><type>gaussian</type><mean>0</mean><stddev>0.005</stddev></noise>
         </ray>
         <plugin name="scan" filename="libgazebo_ros_ray_sensor.so">
           <ros><remapping>~/out:=scan</remapping></ros>

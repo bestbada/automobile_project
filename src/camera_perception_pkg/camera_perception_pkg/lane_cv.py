@@ -8,6 +8,7 @@ import cv2
 # 카메라(model.sdf camera_link): 뒷바퀴축 기준 x 0.16, 높이 0.59, 숙임 10도, 1024x576, hfov 1.1898
 CAM_X, CAM_H, PITCH, IW, IH, HFOV = 0.16, 0.59, 0.17453, 1024, 576, 1.1898
 FX = IW / 2 / math.tan(HFOV / 2)
+YAW = 0.0773                                 # 카메라가 왼쪽으로 돌아간 각 4.4도[실측]. model.sdf, sim2d.yaml과 같은 값. 카메라를 바로 달면 0
 RES = 0.01                                   # BEV 1px = 1cm
 X0, X1, Y0, Y1 = 0.80, 2.80, -1.60, 1.60     # BEV 범위(전방 0.8~2.8m, 좌우 ±1.6m)
 LANE_OFF = 0.435                             # 바깥 실선 중심 → 2차선 중심(트랙 텍스처 실측)
@@ -22,6 +23,7 @@ def _build_map():
     gx, gy = np.meshgrid(xs, ys, indexing='ij')
     # 카메라 좌표(광축 전방 zc, 오른쪽 xc, 아래 yc)
     dx, dz = gx - CAM_X, -CAM_H
+    dx, gy = math.cos(YAW) * dx + math.sin(YAW) * gy, math.cos(YAW) * gy - math.sin(YAW) * dx
     zc = dx * math.cos(PITCH) - dz * math.sin(PITCH)
     yc = -(dx * math.sin(PITCH) + dz * math.cos(PITCH))
     xc = -gy
@@ -37,7 +39,8 @@ _r = int(round((X1 - (CAM_X + 2.5)) / RES)); assert abs(MAP_V[_r, len(YS) // 2] 
 
 def bev(img):
     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img.copy()
-    g[500:, 450:575] = 0                      # 화면 아래 라이다 원통(u 458~565, v>=508) → 무효 영역
+    k = int(FX * math.tan(YAW))               # 카메라가 돌아간 만큼 라이다도 오른쪽에 보인다
+    g[500:, 450 + k:575 + k] = 0              # 화면 아래 라이다 원통(정면일 때 u 458~565, v>=508) → 무효 영역
     return cv2.remap(g, MAP_U, MAP_V, cv2.INTER_LINEAR, borderValue=0)
 
 

@@ -52,7 +52,7 @@ def test_unseen_obstacle_and_light_do_not_matter():
     tr = clean(0, stops=False)
     st = on_track(tr, 5.0, 0)
     base = expert(st, tr, None).to_array()
-    tr.obstacles = [place(tr, 9.5, 0, BOX)]              # 4.5m 앞: 아직 안 보임
+    tr.obstacles = [place(tr, 11.0, 0, BOX)]             # 6m 앞: 아직 안 보임
     assert np.array_equal(expert(st, tr, (3.5, RED)).to_array(), base)
 
 

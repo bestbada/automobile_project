@@ -12,7 +12,7 @@ def build_rays():
     """(시작점, 방향, 센서 번호) 차량 좌표. 센서 0 = 라이다, 1 = 카메라, 2~ = 초음파"""
     li, cam = P['lidar'], P['camera']
     a0 = np.radians(np.arange(-180, 180))
-    a1 = np.linspace(-cam['hfov'] / 2, cam['hfov'] / 2, 71)
+    a1 = cam['yaw'] + np.linspace(-cam['hfov'] / 2, cam['hfov'] / 2, 71)
     org = [np.tile([li['x'], 0.0], (len(a0), 1)), np.tile([cam['x'], 0.0], (len(a1), 1))]
     ang, idx = [a0, a1], [np.zeros(len(a0), int), np.ones(len(a1), int)]
     for k, (x, y, h) in enumerate(P['ultrasonic']):
@@ -52,7 +52,7 @@ def visible(dist, h=P['obstacle_height']):
     """센서별로 실제 감지되는 광선. h = 장애물 높이(광선마다 다르게 줄 수 있음)"""
     # [수정 2026-12-11] 이유: Gazebo 장면의 장애물은 높이가 제각각(0.30~0.50m)이라 정답 계산에서 높이를 따로 주려고
     li, cam = P['lidar'], P['camera']
-    # 기울어진 라이다: 빛 높이가 바닥~장애물 높이 사이여야 맞음. 뒤쪽은 차체에 가림
+    # 기울어진 라이다: 빛 높이가 바닥~장애물 높이 사이여야 맞음. 바로 뒤는 차체에 가림
     z = li['z'] - dist * np.sin(li['pitch']) * DIR[:, 0]
     ok = (SENSOR == 0) & (np.abs(ANG) < li['fov']) & (dist > li['range'][0]) & (dist < li['range'][1]) & (z > 0) & (z < h)
     # 카메라: 장애물 바닥이 화면에 들어오는 거리까지
@@ -105,7 +105,7 @@ class FakePerception:
         tr, n, cam = self.tr, P['lane_noise'], P['camera']
         s0 = tr.project([[state.x, state.y]])[0][0]
         idx = (int(s0 / tr.ds) + np.arange(0, int(7.0 / tr.ds))) % len(tr.center)
-        depth = (LANE_X - cam['x']) * np.cos(cam['pitch']) + cam['z'] * np.sin(cam['pitch'])
+        cy, sy = np.cos(cam['yaw']), np.sin(cam['yaw'])
         for k, d in enumerate((tr.lane_pitch, 0.0, -tr.lane_pitch)):
             p = state.to_body(tr.center[idx] + d * tr.nor[idx])
             x, y = p[:, 0], p[:, 1]
@@ -113,7 +113,10 @@ class FakePerception:
             i = hit.argmax(0)
             f = (LANE_X - x[i]) / np.where(hit.any(0), x[i + 1] - x[i], 1.0)
             ly = y[i] + f * (y[i + 1] - y[i])
-            vis = hit.any(0) & (np.abs(ly) < depth * np.tan(cam['hfov'] / 2))
+            # 카메라가 왼쪽으로 yaw만큼 돌아가 있어 좌우로 보이는 폭이 다르다
+            fwd, left = cy * (LANE_X - cam['x']) + sy * ly, cy * ly - sy * (LANE_X - cam['x'])
+            depth = fwd * np.cos(cam['pitch']) + cam['z'] * np.sin(cam['pitch'])
+            vis = hit.any(0) & (np.abs(left) < depth * np.tan(cam['hfov'] / 2))
             if self.k:
                 ly = ly + self.rng.normal(0, n['line']) + self.rng.normal(0, n['point'], len(ly))
                 vis &= (self.rng.random(len(ly)) > n['drop_point']) & (self.rng.random() > n['drop_line'])

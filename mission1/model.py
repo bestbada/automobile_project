@@ -33,10 +33,22 @@ MEAN, STD = np.float32([0.485, 0.456, 0.406]), np.float32([0.229, 0.224, 0.225])
 # ↑ ImageNet 사진의 색 평균·퍼짐(빨·초·파). 미리 배운 그물이 익숙한 숫자 범위로 맞추는 데 쓴다.
 LI = P['lidar']
 # ↑ 라이다 설정(x 0.75, z 0.265, pitch 0.15708, fov 1.75라디안≈100°).
-DEPTH = (LANE_X - CAM['x']) * np.cos(CAM['pitch']) + CAM['z'] * np.sin(CAM['pitch'])
-# ↑ 차선 점 10곳(바닥)이 카메라가 보는 방향으로 얼마나 멀리 있는지(m). labels.pixel의 fwd와 같은 식.
-M_PER_COL = torch.tensor(DEPTH / FOCAL * W / COLS, dtype=torch.float32)
-# ↑ 차선 점 10곳마다, 특징 지도에서 옆으로 한 칸이 실제 몇 m인지(가까운 곳 약 0.8cm, 먼 곳 약 2.8cm).
+# 카메라가 왼쪽으로 돌아가 있어 칸마다 거리가 다르므로, (차선 점 10곳 × 192칸)마다 왼쪽 거리 y(m)를 미리 구해 둔다
+CP, SP, CY, SY = np.cos(CAM['pitch']), np.sin(CAM['pitch']), np.cos(CAM['yaw']), np.sin(CAM['yaw'])
+DX = (LANE_X - CAM['x'])[:, None]
+TAN = (W / 2 - (np.arange(COLS) + .5) / COLS * W) / FOCAL
+# ↑ 칸마다 카메라 정면에서 왼쪽으로 벗어난 정도(탄젠트).
+Y_AT = (TAN * (CP * CY * DX + CAM['z'] * SP) + SY * DX) / (CY - TAN * CP * SY)
+# ↑ labels.pixel의 식을 y에 대해 푼 것.
+LANE_Y_AT = torch.tensor(Y_AT, dtype=torch.float32)
+DX_T = torch.tensor(DX[:, 0], dtype=torch.float32)
+
+
+# ■ 역할: 위의 반대. 차선 점의 왼쪽 거리 y(m)가 특징 지도의 몇 번째 칸에 찍히는지 구한다.
+def lane_col(y):
+    dx = DX_T.to(y.device)
+    left, fwd = CY * y - SY * dx, CP * (CY * dx + SY * y) + CAM['z'] * SP
+    return COLS / 2 - FOCAL * left / fwd * COLS / W
 
 
 # ■ 역할: 카메라 사진(파·초·빨 순서, 0~255) 한 장을 그물 입력(3×432×768 숫자 표)으로 바꾼다.
@@ -56,7 +68,7 @@ def cell(x, y):
     # ↑ 칸 번호와 '격자 안인지' 참/거짓을 돌려준다.
 
 
-# ■ 역할: 라이다 360개 값·초음파 6개 값을 80×60 격자 그림 3장(라이다 맞은 칸, 맞은 높이, 초음파 맞은 칸)으로 바꾼다.
+# ■ 역할: 라이다 360개 값·초음파 6개 값을 90×100 격자 그림 3장(라이다 맞은 칸, 맞은 높이, 초음파 맞은 칸)으로 바꾼다.
 def sensor_grid(scan, us):
     # ↑ scan=(장수, 360) 거리(m). 0번이 -180°(뒤), 180번이 정면, 각도가 커질수록 왼쪽. us=(장수, 6). 0은 '감지 없음'.
     g = scan.new_zeros(len(scan), 3, *GRID_SHAPE)
@@ -138,16 +150,17 @@ class Model(nn.Module):
         # ↑ 고정 표로 그물에 붙여 둔다(배우는 값이 아님. GPU로 옮길 때 함께 옮겨진다).
         self.register_buffer('cam_ok', torch.tensor(ok.reshape(1, 1, *GRID_SHAPE), dtype=torch.float32), persistent=False)
         # ↑ '카메라에 바닥이 보이는 칸' 그림 1장(보이면 1).
-        v = pixel(np.c_[LANE_X, np.zeros(10), np.zeros(10)])[0][:, 1] / H * 2 - 1
-        # ↑ 차선 점 10곳의 바닥이 사진의 몇 번째 행에 찍히는지(-1~1 표기).
+        q = np.c_[np.repeat(LANE_X, COLS), Y_AT.ravel(), np.zeros(Y_AT.size)]
+        v = pixel(q)[0][:, 1].reshape(10, COLS) / H * 2 - 1
+        # ↑ 차선 점 10곳 × 192칸의 바닥이 사진의 몇 번째 행에 찍히는지(-1~1 표기).
         u = (np.arange(COLS) + .5) / COLS * 2 - 1
         # ↑ 특징 지도 가로 192칸 각각의 가운데(-1~1 표기).
-        g = np.stack(np.broadcast_arrays(u[None], v[:, None]), -1)[None]
+        g = np.stack(np.broadcast_arrays(u[None], v), -1)[None]
         # ↑ '10개 행 × 192개 열' 위치표.
         self.register_buffer('lane_at', torch.tensor(g, dtype=torch.float32), persistent=False)
         # ↑ 고정 표로 붙여 둔다.
 
-    # ■ 역할: 사진 특징 지도를 '위에서 내려다본' 80×60 격자로 옮긴다(칸마다 그 바닥 점이 찍힌 자리의 특징을 가져옴).
+    # ■ 역할: 사진 특징 지도를 '위에서 내려다본' 90×100 격자로 옮긴다(칸마다 그 바닥 점이 찍힌 자리의 특징을 가져옴).
     def bev(self, p):
         # ↑ p=(장수, 채널, 세로, 가로) 특징 지도.
         return F.grid_sample(p, self.bev_at.expand(len(p), -1, -1, -1).to(p.dtype), align_corners=False)
@@ -172,10 +185,8 @@ class Model(nn.Module):
         # ↑ 차선 머리를 통과시킨다(6×10×192).
         lane_logits = t[:, :3]
         # ↑ 선 3개 × 점 10곳마다 '192개 열 중 어디에 선이 있는가' 점수.
-        col = (lane_logits.softmax(-1) * (torch.arange(COLS, device=t.device) + .5)).sum(-1)
-        # ↑ soft-argmax: 점수를 확률로 바꿔 열 번호의 평균을 낸다(한 칸보다 세밀한 위치가 나온다).
-        lane_y = (COLS / 2 - col) * M_PER_COL.to(t.device)
-        # ↑ 열 위치를 실제 좌우 거리 y(m, 왼쪽이 +)로 바꾼다. 사진 가운데 열이 y=0.
+        lane_y = (lane_logits.softmax(-1) * LANE_Y_AT.to(t.device)).sum(-1)
+        # ↑ 칸마다의 확률로 왼쪽 거리 y(m)를 평균 낸다.
         lane_vis = t[:, 3:].amax(-1)
         # ↑ '보이는가' 점수: 그 행에서 가장 큰 값.
 
@@ -186,7 +197,7 @@ class Model(nn.Module):
         x = torch.cat([self.bev(p), sensor_grid(scan, us).to(p.dtype), self.cam_ok.expand(len(p), -1, -1, -1).to(p.dtype)], 1)
         # ↑ 장애물: 바닥에 펼친 사진 특징 + 라이다 2장 + 초음파 1장 + 카메라 유효영역 1장을 겹친다(68장).
         grid = self.grid_head(x)[:, 0].float()
-        # ↑ 칸마다 '장애물 있음' 점수(80×60).
+        # ↑ 칸마다 '장애물 있음' 점수(90×100).
         return dict(lane_logits=lane_logits, lane_y=lane_y, lane_vis=lane_vis, stop=stop, light=light, grid=grid)
         # ↑ 답 묶음을 돌려준다. '점수'(로짓)는 0보다 크면 '그렇다' 쪽이다.
 
@@ -200,7 +211,7 @@ def loss_fn(out, tgt):
     # ↑ m이 1인 곳만 골라 평균을 내는 함수(고를 것이 없으면 0).
     m = tgt['lane_vis'] * conf[:, 0, None, None]
     # ↑ 차선 위치를 채점할 점: 정답에서 보이는 점이면서 채점 대상인 것.
-    c = (COLS / 2 - tgt['lane_y'] / M_PER_COL.to(conf.device) - .5).clamp(0, COLS - 1.001)
+    c = (lane_col(tgt['lane_y']) - .5).clamp(0, COLS - 1.001)
     # ↑ 정답 y가 특징 지도의 몇 번째 열(가운데 기준, 소수)인지.
     c0, w = c.floor().long(), c - c.floor()
     # ↑ 왼쪽 열 번호와, 오른쪽 열에 얼마나 가까운지(0~1).

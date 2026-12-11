@@ -5,8 +5,9 @@ import numpy as np
 
 LANE_X = np.linspace(1.2, 3.9, 10)      # 차선 점의 고정 x
 PATH_X = np.linspace(0.3, 3.0, 10)      # 경로 점의 고정 x
-GRID_X, GRID_Y, CELL = (-1.0, 3.0), (-1.5, 1.5), 0.05
-GRID_SHAPE = (80, 60)
+# 장애물 격자 범위. 실측 카메라 시야(앞 3.5m에서 왼쪽 약 2.6m, 오른쪽 약 1.9m)가 잘리지 않게 넓힘(전: 앞 3.0, 좌우 1.5)
+GRID_X, GRID_Y, CELL = (-1.0, 3.5), (-2.5, 2.5), 0.05
+GRID_SHAPE = (round((GRID_X[1] - GRID_X[0]) / CELL), round((GRID_Y[1] - GRID_Y[0]) / CELL))
 NONE, RED, GREEN = 0, 1, 2
 DRIVE, STOP = 0, 1
 _f = lambda *shape: field(default_factory=lambda: np.zeros(shape, np.float32))

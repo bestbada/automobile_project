@@ -231,7 +231,7 @@ class Capture(Node):
         # ↑ 숫자 목록 정리 함수: 무한대(못 맞은 광선)는 0으로, 소수 셋째 자리까지 반올림, JSON 저장용 일반 목록으로 바꾼다.
         us = [struct.unpack('<f', self.last[u][-4:])[0] for u in US]
         # ↑ 초음파 원본 메시지의 맨 끝 4칸이 거리 값이다. 6개 센서에서 하나씩 꺼낸다.
-        return img, self.pose(), num(self.last['scan'].ranges), num([r if r <= 4.0 else 0.0 for r in us])
+        return img, self.pose(), num(self.last['scan'].ranges[::len(self.last['scan'].ranges) // 360]), num([r if r <= 4.0 else 0.0 for r in us])
         # ↑ 사진, 실제 위치, 라이다 거리, 초음파 6개 거리를 돌려준다. 초음파가 4m(최대 거리)를 넘으면 '감지 없음'이므로 0.
 
 

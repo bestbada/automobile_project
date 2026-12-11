@@ -60,7 +60,8 @@ class Yolov8InfoExtractor(Node):
         # src_mat = [[238, 316],[402, 313], [501, 476], [155, 476]]  # 원본: Prius 카메라(640x480) 기준
         # CLE53 전방 카메라(1024x576, x 0.16, 높이 0.59m, 10° 숙임, hfov 68.2°) 기준으로 재보정.
         # 차로 중앙에서 양쪽 차선(±0.433m)을 지면 거리 2.5m(윗변)/0.85m(아랫변)로 투영한 사다리꼴(아랫변은 화면 밖 → 검게 채워짐, 쓰는 행은 화면 안)
-        src_mat = [[384, 331], [640, 331], [861, 637], [163, 637]]
+        # 실차 카메라가 왼쪽으로 4.4도 돌아가 있어 오른쪽으로 옮겨짐(정면일 때 값: 384,331 640,331 861,637 163,637)
+        src_mat = [[442, 330], [699, 334], [928, 656], [226, 622]]
         
         lane2_bird_image = CPFL.bird_convert(lane2_edge_image, srcmat=src_mat, dstmat=dst_mat)
         roi_image = CPFL.roi_rectangle_below(lane2_bird_image, cutting_idx=300)

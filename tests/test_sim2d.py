@@ -4,7 +4,7 @@ import copy
 import numpy as np
 import pytest
 
-from common.interfaces import GREEN, NONE, PATH_X, RED, DecisionOutput, PerceptionOutput, VehicleState
+from common.interfaces import CELL, GRID_X, GRID_Y, GREEN, NONE, PATH_X, RED, DecisionOutput, PerceptionOutput, VehicleState
 from common.config import CFG
 from common.controller import Controller
 from mission1.env import Mission1Env
@@ -202,7 +202,7 @@ def test_perception_lanes():
 
 def grid_xy(g):
     i = np.argwhere(g > 0)
-    return i * 0.05 + [-0.975, -1.475]
+    return (i + 0.5) * CELL + [GRID_X[0], GRID_Y[0]]
 
 
 def test_perception_obstacles():
