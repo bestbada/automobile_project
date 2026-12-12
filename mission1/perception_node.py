@@ -24,7 +24,6 @@ from mission1.view_perception import load_net
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src/camera_perception_pkg/camera_perception_pkg'))
 from rear_lane import rear_lane  # noqa: E402
 
-BACK = 0.75          # 2D 학습 때 rear_lane 기준 거리(차 뒤 0.75m, fake_perception.rear_lane)
 
 
 # ■ 역할: ROS 사진 메시지 → BGR 배열(학습 사진과 같은 색 순서)
@@ -54,10 +53,10 @@ class PerceptionNode(Node):
         if r is None:
             self.rear = np.zeros(3, np.float32)
             return
-        off, head, back = r
-        # 선이 보인 거리(back)의 값 → 2D 학습과 같은 0.75m 지점 값으로 옮긴다
-        # shortcut: rear_lane.py와 2D의 부호(+왼쪽)가 같다고 봄(문서 기준), Gazebo에서 정답 위치와 비교해 확인할 것
-        self.rear = np.float32([1, off - (BACK - back) * np.sin(head), head])
+        off, head, _ = r
+        # rear_lane.py의 위치는 이미 차 뒤 0.75m(REF) 지점 값이라 2D 학습(fake_perception.rear_lane)과 그대로 같다.
+        # 부호(+왼쪽)도 같음: tests/test_sim2d.py::test_rear_lane_matches_2d(합성 후방 사진)
+        self.rear = np.float32([1, off, head])
 
     def cb(self, m):
         if 'scan' not in self.last or not all(u in self.last for u in US):
