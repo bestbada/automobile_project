@@ -178,8 +178,8 @@ def test_clearance():
     st = VehicleState(0, 0, 0)
     assert clearance(st, BOX) == 0.0
     assert abs(clearance(st, BOX + [1.81, 0]) - 0.5) < 1e-6
-    assert abs(clearance(st, BOX + [0.3, 0.8]) - 0.286) < 1e-6      # 옆: 차체(0.25)가 아니라 사이드미러 끝(0.264)부터
-    assert abs(clearance(st, BOX * 0.1 + [-0.1, 0.5]) - 0.225) < 1e-6  # 미러에서 먼 뒤쪽은 차체부터
+    assert abs(clearance(st, BOX + [0.3, 0.8]) - 0.300) < 1e-6      # 옆: 차체(0.25)부터(2026-12-13 실차에 사이드미러 없음, 전에는 미러 끝 0.264부터 0.286)
+    assert abs(clearance(st, BOX * 0.1 + [-0.1, 0.5]) - 0.225) < 1e-6  # 뒤쪽도 차체부터
     assert abs(clearance(st, BOX * 0.1 + [0.345, -0.5]) - 0.17) < 1e-6  # 오른쪽: 아크릴판 끝(0.305)부터
     assert abs(clearance(st, BOX * 0.1 + [0.8, -0.5]) - 0.225) < 1e-3   # 아크릴판보다 앞쪽은 차체부터
     assert clearance(st, BOX * 0.1 + [0.45, -0.29]) == 0.0         # 아크릴판에 닿음
