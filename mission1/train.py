@@ -77,6 +77,10 @@ class Shots(Dataset):
             # ↑ 변형을 껐으면 어두운 원본의 밝기만 맞춘다.
         lab = label(sc, r['pose'], self.tracks[r['scene']])
         # ↑ 정답. 차 위치(pose)는 정답 계산에만 쓰고 그물에는 넣지 않는다.
+        if self.aug:
+            from mission1.augment import lane_washout
+            img = lane_washout(img, lab, self.rng, .125 if 'night' in sc.get('world', '') else .25)   # 밤 월드는 해가 없어 절반(실내 조명 반사만)
+            # ↑ 4장 중 1장꼴로 차선 위에 센 반사광. 하얗게 지워진 차선 점은 정답도 '안 보임'으로 바뀐다(2026-12-12 사용자 결정).
         t = torch.from_numpy
         # ↑ numpy 배열 → 텐서 변환 함수의 짧은 이름.
         return dict(img=prep(img), scan=t(scan), us=t(us), lane_y=t(lab.lane_y), lane_vis=t(lab.lane_vis),
@@ -258,8 +262,12 @@ def main():
     # ↑ 그물을 만든다(몸통은 ImageNet으로 미리 배운 값).
     opt_val = lambda name: next((a.split('=', 1)[1] for a in sys.argv if a.startswith(f'--{name}=')), None)
     if opt_val('init'):                                      # --init=<pt>: 저장된 그물에서 이어서 학습
-        model.load_state_dict(torch.load(opt_val('init'), map_location=dev))
-        print(f'이어서 학습: {opt_val("init")}')
+        sd = torch.load(opt_val('init'), map_location=dev)
+        reset = tuple(opt_val('reset').split(',')) if opt_val('reset') else ()
+        # --reset=<부품,...>: 그 부품만 처음 값으로 둔다. 2026-12-12 격자 정답이 틀렸던(로비 가구 누락) 그물에서
+        #   차선·정지선·신호는 이어 쓰고 격자 출력부만 새로 배우게 하려고
+        model.load_state_dict({k: v for k, v in sd.items() if not k.startswith(reset)}, strict=not reset)
+        print(f'이어서 학습: {opt_val("init")}' + (f', 새로 배움: {", ".join(reset)}' if reset else ''))
     ds = Shots(src, train_rows, '--clean' not in sys.argv)
     if opt_val('real'):                                      # --real=<목록>: 주최측 사진을 묶음의 약 15%로 섞음(신호등만 채점)
         real = Real(opt_val('real'), Shots(src, train_rows[:1], False))

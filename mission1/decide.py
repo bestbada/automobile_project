@@ -78,7 +78,7 @@ def loss_fn(out, y):
 #   (설계의 '차로 중앙 35cm 이탈 시 종료'는 차로 변경 중 두 차로 사이를 지날 때도 걸려 뺐다)
 def rollout(args):
     seed, beta, state_dict, shake, *rest = args
-    variant = 'hard' if HARD else (rest[0] if rest else None)   # 맵 변형(maps/track.yaml의 묶음 이름)
+    variant = (rest[0] if rest and rest[0] else ('hard' if HARD else None))   # 맵 변형(maps/track.yaml의 묶음 이름). 어려운 맵 기본은 hard
     torch.set_num_threads(1)
     rng = np.random.default_rng([seed, 5])
     net = None
@@ -133,23 +133,30 @@ def lane_dropout(vb, p=0.3):
     return vb
 
 
-def train(net, data, epochs, log):
-    # from_numpy: 합친 배열을 그대로 써서 한 벌 덜 복사한다(데이터 53만 개에서 메모리 부족으로 꺼졌다, 2026-12-12)
-    g, v, y = (torch.from_numpy(np.concatenate(k)) for k in zip(*data))
+def train(net, data, epochs, log, dup=None):
+    # [수정 2026-12-12] 회차별 배열을 합치지 않고 묶음마다 골라 쓴다. 합치면 잠깐 두 벌(103만 개에서 5.8GB)이 돼 메모리 부족으로 꺼졌다
+    gs, vs, ys = zip(*data)
+    offs = np.cumsum([0] + [len(y) for y in ys])
+    n = int(offs[-1])
+
+    def pick(parts, b, k):                                       # 전체 번호 b → 회차 k의 배열에서 꺼내 순서대로 이어 붙임
+        return torch.from_numpy(np.concatenate([parts[j][b[k == j] - offs[j]] for j in np.unique(k)]))
+    # dup=(회차, 배수): 그 회차부터의 데이터를 에폭마다 배수만큼 뽑는다(2026-12-12 사용자 결정: 차선 밖 물체 실패 기록 3배)
+    idx = np.arange(n) if dup is None else np.concatenate([np.arange(offs[min(dup[0], len(ys))])] + [np.arange(offs[min(dup[0], len(ys))], n)] * dup[1])
     opt = torch.optim.AdamW(net.parameters(), 1e-3, weight_decay=1e-4)
-    n = len(y)
     for ep in range(epochs):
-        perm, tot = torch.randperm(n), 0.0
-        for i in range(0, n, 256):
-            b = perm[i:i + 256]
-            vb = lane_dropout(v[b])
-            loss = loss_fn(net(g[b], vb), y[b])
+        perm, tot = np.random.permutation(idx), 0.0
+        for i in range(0, len(perm), 256):
+            b = np.sort(perm[i:i + 256])
+            k = np.searchsorted(offs, b, 'right') - 1
+            vb = lane_dropout(pick(vs, b, k))
+            loss = loss_fn(net(pick(gs, b, k), vb), pick(ys, b, k))
             opt.zero_grad()
             loss.backward()
             opt.step()
             tot += loss.item() * len(b)
         if ep % 5 == 4 or ep == epochs - 1:
-            log(f'  에폭 {ep + 1}/{epochs} 손실 {tot / n:.4f} ({n}개)')
+            log(f'  에폭 {ep + 1}/{epochs} 손실 {tot / len(perm):.4f} ({n}개{"" if dup is None else f", 회차 {dup[0]}부터 {dup[1]}배"})')
 
 
 def main():
@@ -175,29 +182,31 @@ def main():
         net.load_state_dict(sd)
         while os.path.exists(os.path.join(out, f'round{start}.npz')):
             z = np.load(os.path.join(out, f'round{start}.npz'))
-            data.append([(z['grid'].astype(np.uint8), z['vec'], z['y'])])   # 격자는 0/1뿐 → 1바이트로(메모리 절반)
+            data.append((z['grid'].astype(np.uint8), z['vec'], z['y']))   # 격자는 0/1뿐 → 1바이트로(메모리 절반)
             start += 1
-        log(f'이어서: 회차 {start}개 데이터 {sum(len(d[0][2]) for d in data)}개, 그물 {out}/model.pt')
+        log(f'이어서: 회차 {start}개 데이터 {sum(len(d[2]) for d in data)}개, 그물 {out}/model.pt')
     with Pool(procs) as pool:
         for r in range(start, start + rounds if resume else rounds + 1):
-            beta = BETA[min(r, len(BETA) - 1)]
+            beta = float(os.environ.get('BETA', BETA[min(r, len(BETA) - 1)]))
+            # ↑ BETA 환경변수로 덮어쓰기(2026-12-12 사용자 제안): 차선 밖 물체를 새로 배울 때 그물 혼자 달리면 금방 이탈해 한 바퀴 데이터가 적다
+            #   (회차 23: 30맵 1만 1천 개, 평소 4만 8천 개) → 정답 운전사가 절반을 운전해 물체가 있는 정상 주행을 끝까지 보여 준다
             sd = None if net is None else {k: t.clone() for k, t in net.state_dict().items()}
             seeds = range(r * n_map, (r + 1) * n_map)
             # 앞의 40%는 실행을 흔든다(설계: 30~50%)
             # [추가 2026-12-12] 기본 맵 학습 주행의 1/3은 빨간불 대기 많은 맵(redwait). 빨간불 앞에서 기다리다 출발한 실수 대책.
             #   평가 맵(EVAL_SEEDS)은 그대로 두어 98% 기준이 바뀌지 않게 한다
-            res = pool.map(rollout, [(s, beta, sd, (2 if KICK else 1) if i < 0.4 * n_map else 0, 'redwait' if i % 3 == 2 else None) for i, s in enumerate(seeds)])
-            data.append([x[:3] for x in res])
-            g, v, y = (np.concatenate(k) for k in zip(*data[-1]))
+            res = pool.map(rollout, [(s, beta, sd, (2 if KICK else 1) if i < 0.4 * n_map else 0, ('bigobs' if HARD else 'redwait') if i % 3 == 2 else None) for i, s in enumerate(seeds)])   # 어려운 맵에서는 3개 중 1개를 큰 차 많은 맵으로
+            g, v, y = (np.concatenate(k) for k in zip(*[x[:3] for x in res]))
             g = g.astype(np.uint8)                            # 격자는 0/1뿐 → 1바이트로(메모리 절반)
             np.savez_compressed(os.path.join(out, f'round{r}.npz'), grid=g, vec=v, y=y)
-            data[-1] = [(g, v, y)]                            # 맵별 조각 대신 합친 것 하나만 들고 있는다(메모리)
-            log(f'회차 {r}(정답 운전 비율 {beta}{", 어려운 맵" if HARD else ""}{"" if KICK else ", 확 꺾기 끔"}): 맵 {n_map}개, {len(y)}개 모음, 주행 결과 {dict(collections.Counter(x[3] for x in res))}')
+            data.append((g, v, y))                            # 회차별로 하나씩
+            log(f'회차 {r}(정답 운전 비율 {beta}{", 어려운 맵" if HARD else ""}{"" if KICK else ", 확 꺾기 끔"}, 차선 밖 물체 {os.environ.get("CLUTTER", "1")}): 맵 {n_map}개, {len(y)}개 모음, 주행 결과 {dict(collections.Counter(x[3] for x in res))}')
             res = None                                        # 맵별 조각을 놓아 메모리를 비운다
             if net is None:
                 net = Net(v.shape[1])
             net.train()
-            train(net, [x for d in data for x in d], 30 if r == 0 else 15, log)
+            dupf = os.path.join(out, 'oversample.txt')                # 있으면 '회차 배수'(예: 23 3). 자동 스크립트 밖에서 켜고 끈다
+            train(net, data, 30 if r == 0 else 15, log, tuple(map(int, open(dupf).read().split())) if os.path.exists(dupf) else None)
             net.eval()
             torch.save(net.state_dict(), os.path.join(out, 'model.pt'))
             cnt, fails = evaluate(pool, net.state_dict())

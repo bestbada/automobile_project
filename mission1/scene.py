@@ -98,6 +98,37 @@ def make_scene(seed):
                       color=rng.uniform(.03, .9, 3).tolist(), mesh=bool(rng.random() < .3)) for o in tr.obstacles]
                       # ↑ 색(R·G·B 각각 0.03~0.9 무작위), 우리 차 모양을 쓸지(30%)를 담고 트랙의 모든 장애물에 대해 반복한다.
     return dict(seed=seed, stops=stops, obstacles=obstacles)
+
+
+# ■ 역할: 차선 밖에 사람(관객·감독관)을 세운다(2026-12-12 사용자 결정: 대회 때 감독관이 차 오른쪽을 따라 걷고 관객이 주변에서 봄).
+#   인지부는 사람도 장애물로 격자에 표시하고, 판단부는 차선 밖이면 무시한다. 키 1.6~1.85m, 바깥 실선에서 0.3~2m.
+#   다른 도로 구간과 겹치지 않게 모든 도로에서 실선+0.25m 넘게 떨어진 자리만 쓴다. near=(x, y, r): 이 원 안에만(어려운 장면)
+def add_people(scene, tr, rng, near=None):
+    people = []
+    for _ in range(200):
+        if len(people) >= rng.integers(6, 13):
+            break
+        side = rng.choice([-1, 1])
+        p, h = tr.xy(rng.uniform(0, tr.length), side * (tr.lane_pitch + rng.uniform(.3, 2.0)))
+        if abs(tr.project(p[None])[1][0]) < tr.lane_pitch + .25:
+            continue
+        if near and np.hypot(p[0] - near[0], p[1] - near[1]) > near[2]:
+            continue
+        if any(np.hypot(p[0] - q['x'], p[1] - q['y']) < .7 for q in people):
+            continue
+        people.append(dict(x=float(p[0]), y=float(p[1]), yaw=float(rng.uniform(-np.pi, np.pi)), h=float(rng.uniform(1.6, 1.85)),
+                           shirt=rng.uniform(.05, .95, 3).tolist(), pants=rng.uniform(.05, .6, 3).tolist(),
+                           skin=(np.array([.95, .78, .65]) * rng.uniform(.55, 1.0)).tolist()))
+    scene['people'] = people
+    return scene
+
+
+# ■ 역할: 사람 한 명의 치수(몸 기준): 다리 2개(원기둥)·몸통·팔·머리. 정답(labels.py)과 Gazebo 모델이 같은 값을 쓴다.
+def person_parts(p):
+    h = p['h']
+    leg = .47 * h
+    return dict(leg_r=.065, leg_len=leg, leg_y=.10, torso=(.22, .38, .30 * h), torso_z=leg + .15 * h,
+                arm_r=.045, arm_len=.30 * h, arm_y=.24, head_r=.11, head_z=h - .11)
     # ↑ 시드·정지선 목록·장애물 목록을 묶어 장면으로 돌려준다.
 
 
@@ -340,5 +371,25 @@ def scene_sdf(scene, name='scene'):
             # ↑ 흰 선 링크를 추가한다: 위치는 p, 높이 2mm(바닥에 묻히지 않게), 방향은 도로 방향 h.
                           _visual('v', _box(.06, 2 * tr.lane_pitch, .002), (.95, .95, .95), shadow=False))
                           # ↑ 선 모양: 진행 방향 6cm × 두 차로 폭(2×차로 간격) × 두께 2mm, 거의 흰색, 그림자 없음.
+    for k, p in enumerate(scene.get('people', [])):
+        body += _person(k, p)
     return f'<sdf version="1.6"><model name="{name}"><static>true</static>{body}</model></sdf>'
+
+
+# ■ 역할: 사람 한 명(라이다가 맞도록 다리·몸통에 충돌 모양).
+def _person(k, p):
+    d = person_parts(p)
+    cyl = lambda r, l: f'<cylinder><radius>{r:.3f}</radius><length>{l:.3f}</length></cylinder>'
+    b = ''
+    for i, y in enumerate((-d['leg_y'], d['leg_y'])):
+        pose = f"0 {y:.3f} {d['leg_len'] / 2:.3f} 0 0 0"
+        b += f'<collision name="leg{i}"><pose>{pose}</pose><geometry>{cyl(d["leg_r"], d["leg_len"])}</geometry></collision>'
+        b += _visual(f'leg{i}', cyl(d['leg_r'], d['leg_len']), p['pants'], pose)
+        b += _visual(f'arm{i}', cyl(d['arm_r'], d['arm_len']), p['shirt'],
+                     f"0 {np.sign(y) * d['arm_y']:.3f} {d['torso_z'] + d['torso'][2] / 2 - d['arm_len'] / 2:.3f} 0 0 0")
+    tpose = f"0 0 {d['torso_z']:.3f} 0 0 0"
+    b += f'<collision name="torso"><pose>{tpose}</pose><geometry>{_box(*d["torso"])}</geometry></collision>'
+    b += _visual('torso', _box(*d['torso']), p['shirt'], tpose)
+    b += _visual('head', f"<sphere><radius>{d['head_r']:.3f}</radius></sphere>", p['skin'], f"0 0 {d['head_z']:.3f} 0 0 0")
+    return _link(f'person{k}', f"{p['x']:.4f} {p['y']:.4f} 0 0 0 {p['yaw']:.4f}", b)
     # ↑ 모든 부품을 고정물(static)인 model 태그로 감싼 SDF 글자를 돌려준다. SDF는 Gazebo가 읽는 설명서 형식이다.

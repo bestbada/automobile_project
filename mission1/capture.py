@@ -1,5 +1,5 @@
 """인지부 학습 사진 촬영: Gazebo에서 차를 순간이동시키며 카메라·라이다·초음파를 저장한다(주행하지 않으므로 슬립과 무관).
-사용(저장소 루트, ROS 환경): timeout 600 python3 -m mission1.capture <저장 폴더> [장면 수=10] [장면당 장수=10] [첫 시드=0] [월드=track_real_noon] [--hard]
+사용(저장소 루트, ROS 환경): timeout 600 python3 -m mission1.capture <저장 폴더> [장면 수=10] [장면당 장수=10] [첫 시드=0] [월드=track_real_noon] [--hard] [--people] [--focus=curve|occl]
 저장: img/*.png(밝기 보정 전 원본), samples.jsonl(한 줄 = 사진 한 장), scenes.jsonl(장면). 정답은 labels.py가 나중에 계산"""
 import json
 # ↑ 촬영 기록을 JSON(글자로 된 표) 형식으로 저장하는 데 쓴다.
@@ -44,12 +44,14 @@ from common.interfaces import VehicleState
 from mission1.judge import clearance
 # ↑ 차와 장애물 사이 거리를 재는 함수. 겹치면 0이 나온다.
 from mission1.hard_scene import LOBBY_INSIDE, floor_sdf, in_box, make_hard_scene
-from mission1.scene import make_scene, scene_sdf, scene_track
+from mission1.scene import add_people, make_scene, scene_sdf, scene_track
 # ↑ 장면 만들기, 장면을 Gazebo 설명서(SDF)로 바꾸기, 장면에서 지도 만들기 함수.
 
 sys.path.insert(0, os.path.join(ROOT, 'scripts/cle53_expert'))
 # ↑ 파이썬이 파일을 찾는 폴더 목록에 scripts/cle53_expert를 더한다. 바로 아래 set_light를 가져오기 위해서다.
+import set_light  # noqa: E402
 from set_light import light_msg, random_sun, set_patch  # noqa: E402
+FOCUS = None                                                                 # 촬영 위치 몰기(main에서 --focus=로 정함)
 # ↑ 햇빛 메시지 만들기, 햇빛 무작위로 뽑기, 바닥 햇빛 조각 놓기 함수.
 
 PKG = os.path.join(ROOT, 'src/simulation_pkg')
@@ -63,7 +65,7 @@ SETTLE = 0.15          # 순간이동 뒤 이만큼(시뮬 시간, 초) 지나 �
 
 # ■ 역할: 촬영할 차 위치 하나를 무작위로 뽑는다. 1/3은 정지선 앞, 1/3은 장애물 뒤(다가가는 위치), 1/3은 아무 데나.
 #   차로 중앙에서 좌우로 조금, 방향도 조금 흔들고, 장애물과 겹치면 다시 뽑는다.
-def sample_pose(rng, tr):
+def sample_pose(rng, tr, focus=None):
     # ↑ rng=난수 생성기, tr=트랙 지도.
     """촬영 위치: 1/3 정지선 앞, 1/3 장애물 뒤, 1/3 아무 데나. 장애물과 겹치면 다시"""
     while True:
@@ -72,6 +74,14 @@ def sample_pose(rng, tr):
         # ↑ 0, 1, 2 중 하나를 무작위로 골라 촬영 유형을 정한다.
         s = rng.uniform(0, tr.length)
         # ↑ 일단 트랙 위 아무 곳(0 ~ 한 바퀴 길이)을 무작위 위치 s로 정한다.
+        # [추가 2026-12-12 사용자: 차선 어려운 장면] focus='curve': 급커브(곡률 상위 15%) 바로 앞·안,
+        #   'occl': 장애물 차 바로 뒤·옆(0.3~1.8m)에서 그 차가 차선을 가리게
+        if focus == 'curve':
+            sharp = np.flatnonzero(np.abs(tr.curv) >= np.quantile(np.abs(tr.curv), .85))
+            s = (sharp[rng.integers(len(sharp))] * tr.ds - rng.uniform(0, 1.2)) % tr.length
+            k = -1
+        elif focus == 'occl' and len(tr.obstacles):
+            s, k = tr.obstacles[rng.integers(len(tr.obstacles))].s - rng.uniform(.3, 1.8), -1
         if k == 0:
             # ↑ 유형 0이면 아래를 실행한다.
             s = tr.stops[rng.integers(len(tr.stops))].s - rng.uniform(.9, 5.0)
@@ -286,8 +296,11 @@ def start_gazebo(world, log):
 #   장면을 지운다. 끝나거나 오류가 나면 Gazebo를 반드시 끈다.
 def main():
     # ↑ 명령줄에서 실행되는 시작점이다.
+    global FOCUS
+    FOCUS = next((x.split('=', 1)[1] for x in sys.argv if x.startswith('--focus=')), None)   # curve, occl: 차선 어려운 장면
+    set_light.ELEV = (10, 75)                                                # 2026-12-12 사용자: 대회장 조건 모르니 해 고도를 넓게(원래 10~60)
     hard = '--hard' in sys.argv                                              # 어려운 맵 장면(90도 꺾임·연속 S자 바닥 그림)
-    a = [x for x in sys.argv[1:] if x != '--hard']
+    a = [x for x in sys.argv[1:] if not x.startswith('--')]        # --hard, --people 은 옵션
     # ↑ 프로그램 이름을 뺀 명령줄 인자 목록을 a에 담는다.
     out, n_scene, n_shot, seed0 = a[0], *(int(a[i]) if len(a) > i else v for i, v in ((1, 10), (2, 10), (3, 0)))
     # ↑ 저장 폴더는 첫 인자. 장면 수·장면당 장수·첫 시드는 인자가 있으면 정수로, 없으면 기본값(10, 10, 0).
@@ -328,6 +341,8 @@ def main():
         for seed in range(seed0, seed0 + n_scene):
             # ↑ 첫 시드부터 장면 수만큼 시드를 하나씩 꺼낸다(시드 1개 = 장면 1개).
             scene, rng = (make_hard_scene if hard else make_scene)(seed), np.random.default_rng([seed, 11])
+            if '--people' in sys.argv:                                       # 차선 밖 사람(관객·감독관). 어려운 장면은 바닥 그림 안에만
+                add_people(scene, scene_track(scene), np.random.default_rng([seed, 13]), (0.0, 0.0, 9.0) if hard else None)
             if hard:                                                         # 어려운 맵 바닥 그림을 공식 바닥 위에 깐다
                 node.add(f'floor_{seed}', floor_sdf(scene, out))
             # ↑ 장면을 만들고, 촬영용 난수 생성기를 만든다. 11은 장면용 7과 구분하려고 붙인 값으로 보이며 임의로 정한 값이다.
@@ -345,9 +360,9 @@ def main():
                     # ↑ Gazebo 프로세스가 끝났는지 확인한다(poll()이 None이 아니면 이미 꺼진 것).
                     raise RuntimeError('Gazebo가 꺼짐: gazebo.log 확인')
                     # ↑ Gazebo가 꺼졌다는 오류를 내고 중단한다. 원인은 gazebo.log에서 본다.
-                st = sample_pose(rng, tr)
+                st = sample_pose(rng, tr, FOCUS)
                 while hard and not in_box(st):                               # 어려운 장면은 바닥 그림 가운데에서만 찍는다
-                    st = sample_pose(rng, tr)
+                    st = sample_pose(rng, tr, FOCUS)
                 img, pose, scan, us = node.shoot(st)
                 # ↑ 촬영 위치를 뽑아 순간이동하고 사진·실제 위치·라이다·초음파 값을 받는다.
                 name = f'img/{seed:05d}_{k:03d}.png'

@@ -133,9 +133,8 @@ def label(scene, pose, track=None):
     # ↑ 정답을 담을 빈 인지 결과 양식(모든 칸 0)을 만든다.
     out.conf[:] = 1.0
     # ↑ conf(4칸: 차선·정지선·신호등·장애물)를 모두 1(채점함)로 시작한다.
-    polys = [st.to_body(o.poly) for o in tr.obstacles]
-    # ↑ 장애물 외곽 점들을 차 기준 좌표(앞이 +x, 왼쪽이 +y)로 바꾼다.
-    heights = [o['height'] for o in scene['obstacles']]
+    polys, heights = scene_obstacles(scene, st, tr)
+    # ↑ 장애물 외곽(차 기준 좌표, 앞 +x 왼쪽 +y)과 높이. 장면의 장애물 차 + 월드의 충돌 물체(로비 가구·기둥 등).
     # ↑ 장면 표에서 장애물 높이만 뽑아 목록으로 만든다.
     see = lambda q: pixel(q)[1] & ~hidden(q, polys, heights)
     # ↑ 점 q가 사진에 보이는지 판정하는 함수: 사진 안에 있고(pixel) 장애물에 안 가려져야(~는 반대) 참이다.
@@ -329,9 +328,7 @@ if __name__ == '__main__':
 #   ① 앞 격자: 라이다·카메라가 보는 칸만(위치를 알 수 있는 칸). ② 초음파 6개별 '부채꼴 안 가장 가까운 장애물 거리'(없으면 0).
 #   초음파는 거리만 알고 방향은 모르므로, 차 옆·뒤 칸은 칸 위치 대신 거리로 채점한다.
 def obstacle_parts(scene, pose, track):
-    st = VehicleState(*pose)
-    polys = [st.to_body(o.poly) for o in track.obstacles]
-    heights = [o['height'] for o in scene['obstacles']]
+    polys, heights = scene_obstacles(scene, VehicleState(*pose), track)
     us = np.zeros(6, np.float32)
     if not polys:
         return np.zeros(GRID_SHAPE, np.float32), us
@@ -347,3 +344,68 @@ def obstacle_parts(scene, pose, track):
         if m.any():
             us[k] = d[m].min()
     return front, us
+
+
+# ■ 역할: 월드 파일의 충돌 물체(라이다가 실제로 맞는 것) → (월드 기준 바닥 외곽, 윗면 높이) 목록.
+#   [추가 2026-12-12] 공식 장면은 로비 가구를 안 지우고 찍어서 트랙 옆 오토만 등이 라이다에 잡혔는데 정답 격자에는 없었다
+#   (정답에 없는 '높게 맞은' 라이다 점 1379개 중 1294개가 오토만 0.6m 안). 사용자 결정: 트랙 밖 물체도 장애물로 표시.
+#   바닥이 40cm보다 높은 것(탁자 상판·의자 좌판)은 라이다·카메라 높이에 안 걸리므로 뺀다. 보이기만 하는 물체(유리벽)도 뺀다.
+WORLD_DIR = os.path.join(os.path.dirname(__file__), '..', 'src/simulation_pkg/worlds')
+_VENUE = {}
+
+
+def venue_objects(world, skip=()):
+    key = (world, tuple(skip))
+    if key in _VENUE:
+        return _VENUE[key]
+    import re
+    xml, out = open(os.path.join(WORLD_DIR, world + '.world')).read(), []
+    for name, body in re.findall(r'<model name="([^"]+)">(.*?)</model>', xml, re.S):
+        if name in skip:
+            continue
+        mp = re.search(r'<pose>([^<]*)</pose>', body)
+        mx, my, mz, *_, myaw = map(float, mp.group(1).split()) if mp else (0,) * 6
+        for col in re.findall(r'<collision[^>]*>(.*?)</collision>', body, re.S):
+            cp = re.search(r'<pose>([^<]*)</pose>', col)
+            cx, cy, cz, *_, cyaw = map(float, cp.group(1).split()) if cp else (0,) * 6
+            box = re.search(r'<box>\s*<size>([^<]*)</size>', col)
+            cyl = re.search(r'<cylinder>\s*<radius>([^<]*)</radius>\s*<length>([^<]*)</length>', col)
+            if box:
+                a, b, h = map(float, box.group(1).split())
+                foot = np.array([[a, b], [-a, b], [-a, -b], [a, -b]]) / 2
+            elif cyl:
+                r, h = float(cyl.group(1)), float(cyl.group(2))
+                foot = r * np.c_[np.cos(np.arange(12) * np.pi / 6), np.sin(np.arange(12) * np.pi / 6)]
+            else:
+                continue
+            bottom, top = mz + cz - h / 2, mz + cz + h / 2
+            if bottom > 0.4 or top < 0.03:                     # 공중에 뜬 것, 바닥 판
+                continue
+            rot = lambda q, y: q @ np.array([[np.cos(y), np.sin(y)], [-np.sin(y), np.cos(y)]])
+            c = np.array([mx, my]) + rot(np.array([[cx, cy]]), myaw)[0]
+            out.append((c + rot(foot, myaw + cyaw), top))
+    _VENUE[key] = out
+    return out
+
+
+# ■ 역할: 정답 계산에 쓸 장애물 = 장면의 장애물 차 + 월드 충돌 물체(차에서 6m 안). 차 기준 외곽과 높이.
+def scene_obstacles(scene, st, tr):
+    from mission1.hard_scene import LOBBY_INSIDE
+    polys = [st.to_body(o.poly) for o in tr.obstacles]
+    heights = [o['height'] for o in scene['obstacles']]
+    for p in scene.get('people', []):                        # 사람: 라이다·카메라 높이에 걸리는 다리 두 개(몸통은 바닥에서 떠 있음)
+        if np.hypot(p['x'] - st.x, p['y'] - st.y) < 6.0:
+            from mission1.scene import person_parts
+            d = person_parts(p)
+            c, s_ = np.cos(p['yaw']), np.sin(p['yaw'])
+            for y in (-d['leg_y'], d['leg_y']):
+                cx, cy = p['x'] - s_ * y, p['y'] + c * y
+                ring = d['leg_r'] * np.c_[np.cos(np.arange(12) * np.pi / 6), np.sin(np.arange(12) * np.pi / 6)]
+                polys.append(st.to_body(ring + [cx, cy]))
+                heights.append(d['leg_len'])
+    if scene.get('world'):
+        for poly, top in venue_objects(scene['world'], LOBBY_INSIDE if 'hard' in scene else ()):
+            if np.hypot(poly[:, 0].mean() - st.x, poly[:, 1].mean() - st.y) < 6.0:
+                polys.append(st.to_body(poly))
+                heights.append(top)
+    return polys, heights

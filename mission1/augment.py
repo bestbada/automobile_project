@@ -15,7 +15,7 @@ import numpy as np
 
 from common.config import ROOT
 # ↑ 프로젝트 맨 위 폴더의 경로.
-from common.interfaces import VehicleState
+from common.interfaces import LANE_X, VehicleState
 # ↑ 차 상태(x, y, 방향각)를 담는 양식.
 from mission1.fake_perception import P
 # ↑ 센서 설정표(초음파 방향·최대 거리 등).
@@ -36,6 +36,7 @@ US_PERIOD = 0.06
 US_GROUP = np.array([0, 1, 2, 0, 2, 1])
 # ↑ 센서마다 몇 번째 묶음인지. 순서는 앞·왼·오·뒤·뒤왼·뒤오 → (앞+뒤), (왼+뒤오), (오+뒤왼).
 # 주름은 바닥에만: 10m 앞 바닥이 찍히는 줄부터 아래쪽(벽·하늘에 그으면 금 간 벽처럼 보임). 위로 30줄은 서서히 약하게
+HORIZON = pixel(np.array([[10.0, 0, 0]]))[0][0, 1]                       # 10m 앞 바닥의 화면 높이(지평선 근처)
 FLOOR_MASK = np.clip((np.arange(H)[:, None] - pixel(np.array([[10.0, 0, 0]]))[0][0, 1] + 30) / 30, 0, 1).astype(np.float32)
 
 
@@ -84,11 +85,13 @@ def lamp_bloom(img, scene, pose, rng):
 
 # ■ 역할: 주최측 대회장 사진에서 본 모습을 흉내 낸다(2026-12-12 사용자 결정).
 #   1) 조명 아래 검붉은 도로: 실제 사진 도로의 빨강/파랑 비는 0.75~1.41(시뮬은 1.00~1.06) → 어두운 곳일수록 붉게
-#   2) 들뜬 바닥 천 주름: 굽은 줄을 볼록하게 새긴 밝음·그늘 무늬를 곱한다(밝기 ±6~30%, 30%는 크게 접힌 주름 추가)
+#   2) 들뜬 바닥 천 주름: 굽은 줄을 볼록하게 새긴 밝음·그늘 무늬를 곱한다(밝기 ±6~30%, 30%는 크게 접힌 주름 추가).
+#      그중 40%는 주름 따라 바닥을 최대 4~20화소(가까운 곳 기준 약 1~4cm) 밀어 차선이 휘어 보이게 한다. 휘는 곳과 평평한 곳이 섞인다
 #   3) 매끈한 면에 비친 조명: 길쭉하고 흐린 밝은 얼룩
-def venue_look(img, rng):
+def venue_look(img, rng, floor=None):
     h, w = img.shape[:2]
-    if rng.random() < .5:                                    # 1) 검붉은 색조
+    floor = FLOOR_MASK if floor is None else floor           # 주름을 그릴 바닥(장애물 자리는 뺀 것)
+    if rng.random() < .25:                                   # 1) 검붉은 색조(2026-12-12 사용자: 50%→25%. 우리 차 영상은 오히려 푸른빛)
         k = rng.uniform(.1, .35)
         dark = np.clip(1 - img.mean(2, keepdims=True) / 200, 0, 1)
         img *= 1 + dark * np.array([-k / 2, -k / 4, k], np.float32)          # BGR
@@ -104,7 +107,16 @@ def venue_look(img, rng):
         a = rng.uniform(0, 2 * np.pi)                        # 빛이 오는 방향: 그쪽 면은 밝고 반대쪽은 그늘
         e = np.cos(a) * cv2.Sobel(c, cv2.CV_32F, 1, 0) + np.sin(a) * cv2.Sobel(c, cv2.CV_32F, 0, 1)
         e = cv2.resize(e / (np.abs(e).max() + 1e-6), (w, h))
-        img *= (1 + rng.uniform(.06, .30) * e * FLOOR_MASK)[..., None]       # 2026-12-12 사용자: 더 세게(원래 .04~.18)
+        img *= (1 + rng.uniform(.06, .30) * e * floor)[..., None]       # 2026-12-12 사용자: 더 세게(원래 .04~.18)
+        if rng.random() < .4:                                # 주름이 들떠 차선이 휘어 보임(2026-12-12 사용자: 차선 어려운 장면)
+            # 주름 높낮이(c)의 기울기 방향으로 바닥 화소를 최대 4~14화소 민다. 정답은 그대로(먼 곳 몇 cm 수준)
+            gx, gy = (cv2.resize(cv2.Sobel(c, cv2.CV_32F, *d), (w, h)) for d in ((1, 0), (0, 1)))
+            near = np.clip((np.arange(h) - HORIZON) / (h - HORIZON), 0, 1).astype(np.float32)[:, None]   # 먼 곳(지평선 쪽)일수록 덜 민다
+            # 곳에 따라 많이 휘고 평평하게(2026-12-12 사용자): 거친 무작위 판(4×3)을 부드럽게 키워 제곱 → 일부만 강하게
+            zone = cv2.resize(rng.uniform(0, 1, (3, 4)).astype(np.float32), (w, h), interpolation=cv2.INTER_CUBIC).clip(0, 1) ** 2
+            m = rng.uniform(4, 20) / (np.abs(np.stack([gx, gy])).max() + 1e-6) * near * zone / (zone.max() + 1e-6) * (floor > 0)
+            yy, xx = np.mgrid[:h, :w].astype(np.float32)
+            img[:] = cv2.remap(img, xx + gx * m, yy + gy * m, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
     if rng.random() < .4:                                    # 3) 반사광
         s = np.zeros((h, w), np.float32)
         for _ in range(rng.integers(1, 4)):
@@ -112,6 +124,22 @@ def venue_look(img, rng):
                         (int(rng.uniform(20, 120)), int(rng.uniform(4, 25))), rng.uniform(-40, 40), 0, 360, 1.0, -1)
         s = cv2.GaussianBlur(s, (0, 0), rng.uniform(6, 20))
         img += (rng.uniform(20, 90) * s)[..., None] * np.array([.95, 1.0, 1.0], np.float32)
+
+
+# ■ 역할: 사진에서 장애물(차·가구·사람 다리)이 차지하는 곳(1)을 구한다. 바닥 천 주름이 장애물 위에 그려지지 않게.
+#   [추가 2026-12-12 사용자] 바닥 영역을 화면 높이로만 정해서 장애물 차·상자에도 주름 무늬가 비쳤다.
+#   장애물마다 바닥 외곽과 윗면 꼭짓점을 사진에 찍어 감싸는 다각형을 칠한다(카메라 뒤 점은 뺌).
+def obstacle_mask(scene, pose):
+    from mission1.labels import CAM, scene_obstacles
+    m = np.zeros((H, W), np.uint8)
+    polys, heights = scene_obstacles(scene, VehicleState(*pose), cached_track(scene))
+    for poly, top in zip(polys, heights):
+        pts = np.r_[np.c_[poly, np.zeros(len(poly))], np.c_[poly, np.full(len(poly), top)]]
+        pts = pts[pts[:, 0] > CAM['x'] + .1]                 # 카메라보다 10cm 넘게 앞인 점만
+        if len(pts) >= 3:
+            uv, _ = pixel(pts)
+            cv2.fillConvexPoly(m, cv2.convexHull(np.clip(uv, -5000, 5000).astype(np.int32)), 1)
+    return cv2.dilate(m, np.ones((15, 15), np.uint8)).astype(np.float32)
 
 
 # ■ 역할: 원본 사진 한 장에 역광·밝기·색조·흐림·노이즈를 무작위 세기로 입혀 돌려준다.
@@ -138,7 +166,7 @@ def augment_image(raw, scene, pose, rng):
     img *= np.array([1 + blue, 1 + rng.uniform(-.1, .1), 1 - blue * .4], np.float32)
     # ↑ 파랑·초록·빨강을 각각 조금씩 세게 또는 약하게 해서 색조를 바꾼다.
     # ↑ 신호등이 없어도 초록빛·붉은빛이 돌 수 있게 해서, 화면 색만 보고 신호를 맞히지 못하게 한다.
-    venue_look(img, rng)
+    venue_look(img, rng, FLOOR_MASK * (1 - obstacle_mask(scene, pose)))
     # ↑ 대회장 사진에서 본 검붉은 도로·바닥 천 주름·반사광을 무작위로 입힌다.
     lamp_bloom(img, scene, pose, rng)
     # ↑ 켜진 신호등 주변에 빛 번짐을 더한다.
@@ -154,6 +182,35 @@ def augment_image(raw, scene, pose, rng):
     # ↑ 점마다 밝기를 조금씩 흔들어 노이즈를 넣는다. 세기는 0~6.
     return np.clip(img, 0, 255).astype(np.uint8)
     # ↑ 값을 사진 범위(0~255)로 맞춰 돌려준다.
+
+
+# ■ 역할: 차선 위에 센 반사광(하얗게 날아감)을 얹고, 하얗게 지워진 차선 점은 '안 보임'으로 정답을 바꾼다.
+#   [추가 2026-12-12 사용자] 통유리 대회장에서 햇빛이 차선을 하얗게 덮을 수 있다. 지워진 곳의 정답은 '차선 안 보임'(사용자 결정).
+#   판정: 점 둘레 9×9 화소의 70% 넘게 세 색 모두 245 이상이면 지워진 것으로 본다. lab(정답)을 그 자리에서 고친다.
+def lane_washout(img, lab, rng, p=.25):
+    if rng.random() > p or not lab.lane_vis.any():
+        return img
+    k = rng.choice(np.flatnonzero(lab.lane_vis.ravel()))
+    uv, _ = pixel(np.c_[np.tile(LANE_X, 3), lab.lane_y.ravel(), np.zeros(30)])
+    s = np.zeros(img.shape[:2], np.float32)
+    # 모양은 실차 측정 사진(복도, 2026-12-11)을 참고: 반들한 바닥의 조명·창 반사는 카메라 쪽으로 길게 늘어난 세로 줄,
+    #   천 위는 넓고 부드러운 번들거림. 세기는 실제를 몰라(측정 날은 볕이 약했음) 넓게 잡는다(사용자 2026-12-12)
+    for _ in range(rng.integers(1, 3)):                     # 얼룩 1~2개, 첫 점 둘레에
+        c = uv[k] + rng.normal(0, 25, 2)
+        if rng.random() < .6:                               # 세로 줄: 폭 8~80, 길이 60~400화소, 세로에서 ±15°
+            ax, ang = (int(rng.uniform(4, 40)), int(rng.uniform(30, 200))), rng.uniform(-15, 15)
+        else:                                               # 넓은 번들거림(2026-12-12 사용자: 더 크게 비칠 수 있음)
+            ax, ang = (int(rng.uniform(40, 300)), int(rng.uniform(20, 120))), rng.uniform(-30, 30)
+        cv2.ellipse(s, (int(c[0]), int(c[1])), ax, ang, 0, 360, 1.0, -1)
+    s = cv2.GaussianBlur(s, (0, 0), rng.uniform(3, 12))
+    out = np.clip(img.astype(np.float32) + (rng.uniform(150, 320) * s)[..., None], 0, 255).astype(np.uint8)
+    white = (out.min(2) >= 245).astype(np.float32)
+    frac = cv2.blur(white, (9, 9))
+    for i in np.flatnonzero(lab.lane_vis.ravel()):
+        u, v = int(round(uv[i][0])), int(round(uv[i][1]))
+        if 0 <= v < frac.shape[0] and 0 <= u < frac.shape[1] and frac[v, u] > .7:
+            lab.lane_vis.flat[i], lab.lane_y.flat[i] = 0, 0.0
+    return out
 
 
 # ■ 역할: 라이다·초음파 값도 실물처럼 조금 틀리거나 빠지게 만든다. 0은 '감지 없음'.
