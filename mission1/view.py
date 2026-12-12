@@ -111,7 +111,7 @@ def main():
         occ, = ax.plot([], [], 'r.', ms=2, zorder=5)
         info = fig.text(0.01, 0.97, '', va='top', ha='left', fontsize=9, color='w', bbox=dict(facecolor='black', alpha=.75))
         # 신호등 정지선: 지금 신호 색으로 다시 칠한다(draw는 마지막 통과 때 색 하나로만 칠함). 선 오른쪽 끝에 신호등 동그라미
-        lights = []
+        lights, shown = [], {}                             # shown: 정지선별 마지막 색과 시각
         for t in env.track.stops:
             if t.states:
                 (a, b), _ = env.track.xy(np.full(2, t.s), np.array([-1.0, 1.0]) * env.track.lane_pitch)
@@ -134,6 +134,12 @@ def main():
             for t, ln, dot in lights:
                 q = next((q for q in env.judge.queue if q['stop'] is t), None)          # 이 정지선을 다음에 지날 때의 신호(지금 상태)
                 col = {RED: 'red', GREEN: 'limegreen'}.get(q['light'], 'gray') if q else 'gray'
+                # 지나간 뒤에도 그 맵을 도는 동안 마지막 색을 남긴다(2026-12-12 사용자: 초록이 된 뒤 1초 안에 선을 지나 회색이 되어
+                #   '꺼져야 출발'처럼 보였다. 실제로는 초록이 된 0.2~0.4초 뒤 출발함)
+                if q:
+                    shown[id(t)] = col
+                elif id(t) in shown:
+                    col = shown[id(t)]
                 ln.set_color(col)
                 dot.set_color(col)
                 dot.set_markeredgecolor('k')

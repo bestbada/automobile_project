@@ -38,7 +38,7 @@ perception:                   # 카메라는 확정(2026-12-10, 아래로 10°),
     walker_gap: [0.25, 0.9]   # 오른쪽 실선에서 감독관까지(m)
     walker_ahead: [-0.5, 1.5] # 차 기준 앞뒤 위치(m). 천천히 바뀐다
 judge:
-  clearance: 0.10
+  clearance: 0.07          # 장애물과 이보다 가까우면 실패. 규정은 닿아야 실패, 실차 오차 여유(2026-12-12 사용자: 10→7cm, 실차 흔들림 재면 조정)
   stuck_time: 5.0
   time_limit: 240.0
   stop_speed: 0.02

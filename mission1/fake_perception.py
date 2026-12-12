@@ -199,6 +199,9 @@ class FakePerception:
 
 # ■ 역할: 차선 밖 물체(벽·기둥·가구 흉내 상자)와 감독관 설정을 만든다. 상자는 모든 꼭짓점이 바깥 실선에서
 #   0.2m 넘게 떨어진 것만 남긴다(급커브 안쪽에서 다른 도로 구간을 덮지 않게).
+NEAR_OBS = 0.0                                               # 장애물 옆 차선 밖 물체 확률(학습 주행 일부만)
+
+
 def make_clutter(tr, rng):
     c = P['clutter']
     k = float(os.environ.get('CLUTTER', '1'))                # 차선 밖 물체 양(0~1). 판단부 학습을 적게→많게 늘리려고(2026-12-12)
@@ -211,5 +214,18 @@ def make_clutter(tr, rng):
         box = p + np.array([[a, b], [-a, b], [-a, -b], [a, -b]]) @ np.array([[np.cos(yaw), np.sin(yaw)], [-np.sin(yaw), np.cos(yaw)]])
         if (np.abs(tr.project(box)[1]) > tr.lane_pitch + .2).all():
             polys.append(box)
+    # [추가 2026-12-12] 장애물 차 바로 옆(앞뒤 1.5m 안) 차선 밖에 물체를 더 둔다. 근접 실패 30개 중 26개가 차선 밖 물체를 넣었을 때만
+    #   생겼고(물체 없으면 같은 맵 완주) 그때 가장 가까운 물체가 1.5~2.5m 안에 있었다 → 이런 자리를 많이 보여 준다(사용자 방침:
+    #   원인 요소가 많은 맵 추가). NEAR_OBS = 장애물마다 붙일 확률. 학습 주행 일부에서만 켠다(decide.rollout)
+    for o in tr.obstacles:
+        if rng.random() < NEAR_OBS * k:
+            for _ in range(rng.integers(1, 3)):
+                s, side = o.s + rng.uniform(-1.5, 1.5), rng.choice([-1, 1])
+                p, h = tr.xy(s, side * (tr.lane_pitch + rng.uniform(.25, 1.0)))
+                a, b = rng.uniform(*c['size'], 2) / 2
+                yaw = h + rng.uniform(-.5, .5)
+                box = p + np.array([[a, b], [-a, b], [-a, -b], [a, -b]]) @ np.array([[np.cos(yaw), np.sin(yaw)], [-np.sin(yaw), np.cos(yaw)]])
+                if (np.abs(tr.project(box)[1]) > tr.lane_pitch + .2).all():
+                    polys.append(box)
     walker = dict(ahead=rng.uniform(*c['walker_ahead']), gap=rng.uniform(*c['walker_gap'])) if rng.random() < k * c['walker'] else None
     return polys, walker

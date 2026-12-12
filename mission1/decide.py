@@ -6,6 +6,7 @@
 --hard: 학습·평가 모두 어려운 맵(maps.trackgen.make_track(seed, hard=True): 90도 꺾임·연속 S자, 길이 약 3배). 판정 시간 제한 900초.
 판단부는 가짜 인지 출력을 받으므로 인지부 학습과 동시에 돌려도 된다(GPU 안 씀)."""
 import collections
+import json
 import os
 import sys
 from multiprocessing import Pool
@@ -29,10 +30,14 @@ HARD = False                          # --hard: 어려운 맵. main에서 Pool�
 KICK = True                           # --nokick: 학습 주행에서 확 꺾기를 끈다(천천히 밀기는 그대로). 튼튼함 평가는 늘 켬
 
 
+OCC_THRESH = 0.5                                  # 인지 격자 확률을 장애물로 볼 기준(실주행 보고 조정)
+
+
 # ■ 역할: 관측 하나를 그물 입력 두 가지(장애물 지도 10cm 칸, 숫자 벡터)로 바꾼다.
 def features(obs):
     p, last = obs['perception'], obs['last']
-    g = p.occ_grid
+    g = np.asarray(p.occ_grid) >= OCC_THRESH
+    # ↑ 인지 그물은 칸마다 장애물 확률(0~1)을 내지만 판단부는 0/1로만 배웠다 → 0.5 이상만 장애물로(2026-12-12 사용자: 주행하며 조정)
     grid = g.reshape(g.shape[0] // 2, 2, g.shape[1] // 2, 2).max((1, 3))      # 5cm 칸 → 10cm 칸(2×2 중 큰 값)
     vec = np.concatenate([p.lane_y.ravel(), p.lane_vis.ravel(), p.lane_type,
                           [p.stopline_exists, p.stopline_dist, p.light_state == RED, p.light_state == GREEN],
@@ -79,6 +84,8 @@ def loss_fn(out, y):
 def rollout(args):
     seed, beta, state_dict, shake, *rest = args
     variant = (rest[0] if rest and rest[0] else ('hard' if HARD else None))   # 맵 변형(maps/track.yaml의 묶음 이름). 어려운 맵 기본은 hard
+    import mission1.fake_perception as fpm
+    fpm.NEAR_OBS = rest[1] if len(rest) > 1 else 0.0           # 장애물 옆 차선 밖 물체(학습 주행 3개 중 1개, 2026-12-12)
     torch.set_num_threads(1)
     rng = np.random.default_rng([seed, 5])
     net = None
@@ -195,18 +202,38 @@ def main():
             # 앞의 40%는 실행을 흔든다(설계: 30~50%)
             # [추가 2026-12-12] 기본 맵 학습 주행의 1/3은 빨간불 대기 많은 맵(redwait). 빨간불 앞에서 기다리다 출발한 실수 대책.
             #   평가 맵(EVAL_SEEDS)은 그대로 두어 98% 기준이 바뀌지 않게 한다
-            res = pool.map(rollout, [(s, beta, sd, (2 if KICK else 1) if i < 0.4 * n_map else 0, ('bigobs' if HARD else 'redwait') if i % 3 == 2 else None) for i, s in enumerate(seeds)])   # 어려운 맵에서는 3개 중 1개를 큰 차 많은 맵으로
+            jobs = [(s, beta, sd, (2 if KICK else 1) if i < 0.4 * n_map else 0, ('bigobs' if HARD else 'redwait') if i % 3 == 2 else None, .8 if i % 3 == 1 else 0.0) for i, s in enumerate(seeds)]   # 어려운 맵에서는 3개 중 1개를 큰 차 많은 맵으로
+            # [추가 2026-12-12 사용자 제안] 직전 회차 학습 주행에서 실패한 맵을 다시 달린다(맵 수의 1/3까지, 새 맵 자리를 대신함).
+            #   평가 맵(EVAL_SEEDS)은 학습 주행에 없으니 섞이지 않는다. 회차마다 새로 실행되므로 파일로 넘긴다
+            failf = os.path.join(out, 'failed_maps.json')
+            # 각 항목 [시드, 맵 변형, 장애물 옆 물체, 연속 실패 수]. 3회차 연속 실패하면 빼서 stuck_maps.json에 남긴다(원인 따로 확인, 사용자 결정)
+            saved = [a + [1] * (4 - len(a)) for a in json.load(open(failf))] if os.path.exists(failf) else []
+            again, later = saved[:n_map // 3], saved[n_map // 3:]     # 못 다 달린 것은 다음 회차로 넘긴다
+            for j, (s, var, near, _) in enumerate(again):
+                k = n_map - 1 - j                                     # 뒤쪽(흔들기 안 하는 자리)부터 바꾼다
+                jobs[k] = (s, beta, sd, jobs[k][3], var, near)
+            res = pool.map(rollout, jobs)
+            count = {a[0]: a[3] for a in again}
+            fails = [[j[0], j[4], j[5], count.get(j[0], 0) + 1] for j, x in zip(jobs, res) if x[3] != 'finish']
+            stuck = [f for f in fails if f[3] >= 3]
+            if stuck:
+                stf = os.path.join(out, 'stuck_maps.json')
+                old = json.load(open(stf)) if os.path.exists(stf) else []
+                json.dump(old + [f + [r] for f in stuck], open(stf, 'w'))
+                log(f'  3회차 연속 실패해 다시 달리기에서 뺀 맵: {[f[0] for f in stuck]} (stuck_maps.json)')
+            json.dump(later + [f for f in fails if f[3] < 3], open(failf, 'w'))
             g, v, y = (np.concatenate(k) for k in zip(*[x[:3] for x in res]))
             g = g.astype(np.uint8)                            # 격자는 0/1뿐 → 1바이트로(메모리 절반)
             np.savez_compressed(os.path.join(out, f'round{r}.npz'), grid=g, vec=v, y=y)
             data.append((g, v, y))                            # 회차별로 하나씩
-            log(f'회차 {r}(정답 운전 비율 {beta}{", 어려운 맵" if HARD else ""}{"" if KICK else ", 확 꺾기 끔"}, 차선 밖 물체 {os.environ.get("CLUTTER", "1")}): 맵 {n_map}개, {len(y)}개 모음, 주행 결과 {dict(collections.Counter(x[3] for x in res))}')
+            log(f'회차 {r}(정답 운전 비율 {beta}{", 어려운 맵" if HARD else ""}{"" if KICK else ", 확 꺾기 끔"}, 차선 밖 물체 {os.environ.get("CLUTTER", "1")}): 맵 {n_map}개, {len(y)}개 모음, 주행 결과 {dict(collections.Counter(x[3] for x in res))}, 실패 맵 다시 {len(again)}개')
             res = None                                        # 맵별 조각을 놓아 메모리를 비운다
             if net is None:
                 net = Net(v.shape[1])
             net.train()
+            # 회차당 에폭 15→10(2026-12-12 사용자: 3배 뽑기로 한 회차가 1시간 넘게 걸림)
             dupf = os.path.join(out, 'oversample.txt')                # 있으면 '회차 배수'(예: 23 3). 자동 스크립트 밖에서 켜고 끈다
-            train(net, data, 30 if r == 0 else 15, log, tuple(map(int, open(dupf).read().split())) if os.path.exists(dupf) else None)
+            train(net, data, 30 if r == 0 else 10, log, tuple(map(int, open(dupf).read().split())) if os.path.exists(dupf) else None)
             net.eval()
             torch.save(net.state_dict(), os.path.join(out, 'model.pt'))
             cnt, fails = evaluate(pool, net.state_dict())

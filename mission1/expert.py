@@ -50,13 +50,29 @@ def lane_target(track, s, lane, obstacles):
     need_l, need_r = (max(HALF + o, MIRROR['y'] + (ms if o else 0.0)) for o in (out_l, out_r))
     # 오른쪽은 아크릴판이 더 튀어나옴
     need_r = max(need_r, PANEL['y'] + (swing(k, PANEL['x'][1], PANEL['y']) if out_r else 0.0))
-    for _, _, lo, hi in obstacles:
-        if lane == 0 and lo + hi < 0:
-            d = max(d, hi + need_r + E['side_gap'])
-        if lane == 1 and lo + hi > 0:
-            d = min(d, lo - need_l - E['side_gap'])
-    edge = track.lane_pitch - TRACK_CFG['road']['line_width'] / 2 - HALF - E['line_gap']
-    return float(np.clip(d, -edge + out_r, edge - out_l))
+    # 장애물 옆을 지날 때는 장애물까지와 실선(안쪽 가장자리)까지 남는 거리를 똑같이 맞춘다
+    #   (2026-12-12 사용자: 큰 차 옆을 정답 운전사도 10cm 안으로 지나 근접 실패 4%. 실차 오차가 있으니 한쪽에 몰지 말고 양쪽 여유를 같게)
+    line = track.lane_pitch - TRACK_CFG['road']['line_width'] / 2           # 실선 안쪽 가장자리의 d
+    right = [hi for _, _, lo, hi in obstacles if lane == 0 and lo + hi < 0]
+    left = [lo for _, _, lo, hi in obstacles if lane == 1 and lo + hi > 0]
+    # 돌려주는 값: (목표 d, 양쪽에 남는 여유). 장애물 옆이 아니면 여유는 무한대
+    # 단, 같게 맞춘 여유가 side_gap(15cm)보다 작으면 장애물 쪽 15cm를 먼저 지키고 실선 쪽은 선 위까지 쓴다(선 바깥 가장자리 2cm 앞까지).
+    #   같게만 맞추면 큰 차 맵 15개 중 3개를 정답 운전사도 근접 실패했다(계획 11~13cm여도 차로 바꾸며 기울어 2~3cm 더 붙음, 2026-12-12)
+    lw, keep = TRACK_CFG['road']['line_width'], E['side_gap']
+    if right:                                                                # 장애물이 오른쪽: 차 오른쪽 끝-장애물 = 실선-차 왼쪽 끝
+        m = (line - need_l - max(right) - need_r) / 2
+        d = (max(right) + need_r + line - need_l) / 2
+        if m < keep:
+            d = min(max(right) + need_r + keep, line + lw - .02 - need_l)
+        return float(d), float(m)
+    if left:
+        m = (min(left) - need_l + line - need_r) / 2
+        d = (min(left) - need_l - line + need_r) / 2
+        if m < keep:
+            d = max(min(left) - need_l - keep, -(line + lw - .02 - need_r))
+        return float(d), float(m)
+    edge = line - HALF - E['line_gap']
+    return float(np.clip(d, -edge + out_r, edge - out_l)), np.inf
 
 
 def expert(state, track, nxt):
@@ -74,7 +90,7 @@ def expert(state, track, nxt):
 
     # 목표 d까지 3차 곡선. 지금 위치·방향에서 출발하므로 매번 다시 계산해도 같은 길로 이어진다
     near = [o for o in obs if o[0] < FRONT + 1.0]
-    target = lane_target(track, s0 + 0.5, lane, near)
+    target, margin = lane_target(track, s0 + 0.5, lane, near)
     gap = d0 - target
     # 차로 변경에 쓸 수 있는 곡률 = 차의 한계 - 앞쪽 커브가 이미 쓰는 곡률(커브 안에서는 길게 바꾼다)
     bend = np.abs(track.curv[((s0 + A[A < E['bend_ahead']]) / track.ds).astype(int) % len(track.curv)]).max()
@@ -98,6 +114,9 @@ def expert(state, track, nxt):
     v = np.sqrt(E['a_lat'] / np.maximum(k, 1e-3))
     see = A <= PATH_X[-1]
     v = float(np.clip(np.sqrt(v[see]**2 + 2 * E['a_dec'] * A[see]).min(), E['v_min'], SPEC['v_max']))
+    # 양쪽 여유가 좁으면(narrow_gap 미만) 천천히 지나간다(2026-12-12 사용자: 차선을 더 밟지 말고 속도를 줄임)
+    if margin < E['narrow_gap']:
+        v = min(v, E['v_narrow'])
     # 두 차로가 다 막혔으면 그 앞에 정지
     if abs(block[0] - block[1]) < 1.0 and np.isfinite(block).all():
         v = min(v, np.sqrt(2 * E['a_dec'] * max(0.0, min(block) - FRONT - 0.4)))
