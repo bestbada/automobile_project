@@ -8,6 +8,7 @@
 다른 점(의도): 화소 노이즈는 GPU 난수로 만든다(분포는 같고 값만 다름. CPU에서 만들면 그게 다시 병목).
 CPU판(augment.py)은 그대로 둔다: 그림 확인(augment main)과 이 파일의 같은 결과 시험(tests/test_gpu_aug.py)의 기준."""
 import math
+import os
 
 import cv2
 import numpy as np
@@ -22,6 +23,9 @@ from mission1.model import IMG_H, IMG_W, MEAN, STD
 from mission1.scene import LAMP, lamp_y
 
 # 무작위 값 묶음(pv)의 자리 번호. 꺼진 효과는 0
+HARD = float(os.environ.get('AUG_HARD', '1.0'))
+# ↑ [추가 2026-12-13 사용자: 인지 정확도가 올라오면 역광·반사광을 키운다] 역광 세기, 바닥 반사광 타원 크기·밝기, 차선 지움 반사 타원 크기에 곱하는 배율.
+#   기본 1.0이면 난수 순서·값이 전과 같다(CPU판 augment와 같은지 보는 시험 그대로). 학습 때 환경 변수 AUG_HARD=1.5처럼 준다
 PV = ('aug glare gain_u blue green red_on red_k wr_on wr_s warp_on warp_amp refl_on refl_sig refl_str '
       'bloom_on bu bv br ba bb bc0 bc1 bc2 hot_str blur_on blur_sig noise wo_on wo_sig wo_str').split()
 I = {n: k for k, n in enumerate(PV)}
@@ -61,7 +65,7 @@ def plan_image(raw, scene, pose, rng, lab):
     v = p['pv']
     v[I['aug']] = 1
     q = (0.0, 0.0, np.sin(pose[2] / 2), np.cos(pose[2] / 2))
-    sun = rng.uniform(0, 1.5) * max(scene['sun']['diffuse']) / RENDER_K
+    sun = rng.uniform(0, 1.5) * max(scene['sun']['diffuse']) / RENDER_K * HARD
     # ↑ 역광 세기(augment_image 첫 난수)
     if sun > 0:
         # ↑ glare는 세기가 0 이하면 None(역광 없음)
@@ -99,9 +103,9 @@ def plan_image(raw, scene, pose, rng, lab):
         s = np.zeros((H, W), np.float32)
         for _ in range(rng.integers(1, 4)):
             cv2.ellipse(s, (int(rng.uniform(0, W)), int(rng.uniform(H * .3, H))),
-                        (int(rng.uniform(20, 120)), int(rng.uniform(4, 25))), rng.uniform(-40, 40), 0, 360, 1.0, -1)
+                        (int(rng.uniform(20, 120) * HARD), int(rng.uniform(4, 25) * HARD)), rng.uniform(-40, 40), 0, 360, 1.0, -1)
         p['masks'] |= (s > 0).astype(np.uint8) * 2
-        v[I['refl_on']], v[I['refl_sig']], v[I['refl_str']] = 1, rng.uniform(6, 20), rng.uniform(20, 90)
+        v[I['refl_on']], v[I['refl_sig']], v[I['refl_str']] = 1, rng.uniform(6, 20), rng.uniform(20, 90) * HARD
     # --- lamp_bloom(같은 순서) ---
     if lab.light_state != 0:
         st, spots = VehicleState(*pose), []
@@ -142,9 +146,9 @@ def plan_washout(p, lab, rng, prob):
     for _ in range(rng.integers(1, 3)):
         c = uv[k] + rng.normal(0, 25, 2)
         if rng.random() < .6:
-            ax, ang = (int(rng.uniform(4, 40)), int(rng.uniform(30, 200))), rng.uniform(-15, 15)
+            ax, ang = (int(rng.uniform(4, 40) * HARD), int(rng.uniform(30, 200) * HARD)), rng.uniform(-15, 15)
         else:
-            ax, ang = (int(rng.uniform(40, 300)), int(rng.uniform(20, 120))), rng.uniform(-30, 30)
+            ax, ang = (int(rng.uniform(40, 300) * HARD), int(rng.uniform(20, 120) * HARD)), rng.uniform(-30, 30)
         cv2.ellipse(s, (int(c[0]), int(c[1])), ax, ang, 0, 360, 1.0, -1)
     p['masks'] |= (s > 0).astype(np.uint8) * 4
     pv = p['pv']
