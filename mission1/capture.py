@@ -52,6 +52,16 @@ sys.path.insert(0, os.path.join(ROOT, 'scripts/cle53_expert'))
 import set_light  # noqa: E402
 from set_light import light_msg, random_sun, set_patch  # noqa: E402
 FOCUS = None                                                                 # 촬영 위치 몰기(main에서 --focus=로 정함)
+import socket  # noqa: E402
+from concurrent.futures import ProcessPoolExecutor  # noqa: E402
+# ↑ socket: Gazebo 포트가 이미 쓰이는지 확인. ProcessPoolExecutor: 바닥 그림을 여러 코어에서 미리 그리기(2026-12-13 추가)
+
+
+# ■ 역할: 시드 하나의 어려운 맵 바닥 그림을 미리 그려 out/floor_<시드>/textures에 저장한다(다른 프로세스에서 실행).
+#   floor_sdf는 그림 파일이 이미 있으면 다시 그리지 않으므로, 촬영 본체가 나중에 부를 때 바로 끝난다.
+#   사람(add_people)은 그림에 안 들어가므로 사람 없이 만든 장면으로 그려도 같은 그림이다.
+def prerender_floor(seed, out):
+    floor_sdf(make_hard_scene(seed), out)
 # ↑ 햇빛 메시지 만들기, 햇빛 무작위로 뽑기, 바닥 햇빛 조각 놓기 함수.
 
 PKG = os.path.join(ROOT, 'src/simulation_pkg')
@@ -307,10 +317,12 @@ def main():
     # ↑ *는 목록을 낱개로 풀어 이어 붙이는 문법이다.
     world = a[4] if len(a) > 4 else 'track_real_noon'
     # ↑ 월드 이름은 5번째 인자, 없으면 기본값 track_real_noon.
-    if subprocess.run(['pgrep', '-x', 'gzserver'], capture_output=True).returncode == 0:
-        # ↑ gzserver가 이미 떠 있는지 확인한다(returncode 0 = 찾음).
-        sys.exit('이미 Gazebo가 켜져 있음: 먼저 끄세요(동시에 두 개 실행 금지)')
-        # ↑ 안내 문구를 내고 종료한다. 시뮬레이터를 동시에 두 개 돌리면 서로 방해하기 때문이다.
+    port = int(os.environ.get('GAZEBO_MASTER_URI', 'http://localhost:11345').rsplit(':', 1)[1])
+    with socket.socket() as s:
+        if s.connect_ex(('127.0.0.1', port)) == 0:
+            # ↑ [수정 2026-12-13] 원래는 gzserver가 하나라도 떠 있으면 멈췄다. 같은 포트(GAZEBO_MASTER_URI)를 쓰는 Gazebo끼리만
+            #   서로를 끄므로, 포트가 다르고 ROS_DOMAIN_ID도 다르면 여러 개를 동시에 돌려도 된다(shoot_more.sh 병렬 촬영)
+            sys.exit(f'Gazebo 포트 {port}가 이미 쓰임: 먼저 끄거나 GAZEBO_MASTER_URI·ROS_DOMAIN_ID를 다르게')
     if os.path.exists(os.path.join(out, 'samples.jsonl')):
         # ↑ 그 폴더에 이미 촬영 결과(samples.jsonl)가 있으면 아래를 실행한다.
         sys.exit(f'{out} 에 이미 사진이 있음: 다른 폴더를 쓰세요')
@@ -319,6 +331,10 @@ def main():
     # ↑ 사진 저장 폴더(저장폴더/img)를 만든다. 이미 있어도 오류를 내지 않는다.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit('중단됨'))      # timeout으로 꺼져도 아래 finally에서 Gazebo를 끈다
     # ↑ 종료 요청(SIGTERM)이 오면 정상 종료 절차(sys.exit)로 바꿔, 아래 finally가 실행되어 Gazebo가 꺼지게 한다.
+    pool = ProcessPoolExecutor(int(os.environ.get('FLOOR_WORKERS', 3))) if hard else None
+    floors = {sd: pool.submit(prerender_floor, sd, out) for sd in range(seed0, seed0 + n_scene)} if hard else {}
+    # ↑ [추가 2026-12-13] 어려운 맵 바닥 그림(render_floor)이 장면마다 11초, 장면 준비의 절반이었다. 시드만으로 정해지므로
+    #   여러 코어에서 미리 그려 둔다. rclpy.init 전에 만들어야 fork한 자식에 ROS 통신 스레드가 섞이지 않는다
     gz, tmp = start_gazebo(world, open(os.path.join(out, 'gazebo.log'), 'w'))
     # ↑ Gazebo를 실행한다(출력은 gazebo.log에 기록). 실행 객체 gz와 임시 월드 파일 이름 tmp를 받는다.
     try:
@@ -344,7 +360,8 @@ def main():
             if '--people' in sys.argv:                                       # 차선 밖 사람(관객·감독관). 어려운 장면은 바닥 그림 안에만
                 add_people(scene, scene_track(scene), np.random.default_rng([seed, 13]), (0.0, 0.0, 9.0) if hard else None)
             if hard:                                                         # 어려운 맵 바닥 그림을 공식 바닥 위에 깐다
-                node.add(f'floor_{seed}', floor_sdf(scene, out))
+                floors.pop(seed).result()                                    # 미리 그리기가 끝날 때까지 기다림(반쯤 쓴 그림을 올리지 않게)
+                node.add(f'floor_{seed}', floor_sdf(scene, out))             # 그림 파일이 있으니 다시 그리지 않음
             # ↑ 장면을 만들고, 촬영용 난수 생성기를 만든다. 11은 장면용 7과 구분하려고 붙인 값으로 보이며 임의로 정한 값이다.
             node.add(f'scene_{seed}', scene_sdf(scene, f'scene_{seed}'))
             # ↑ 장면(장애물·신호등·흰 선)을 SDF 설명서로 바꿔 Gazebo에 올린다.
@@ -391,6 +408,9 @@ def main():
         # ↑ Gazebo가 속한 프로세스 그룹 전체를 강제로 끈다(자식 프로세스가 남지 않게).
         os.unlink(tmp)
         # ↑ 임시 월드 파일을 지운다.
+        if pool:
+            pool.shutdown(wait=False, cancel_futures=True)
+            # ↑ 중간에 멈췄으면 남은 바닥 그리기를 취소한다(그리던 것은 끝나고 자식이 저절로 끝남).
 
 
 if __name__ == '__main__':
