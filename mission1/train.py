@@ -11,6 +11,9 @@ import sys
 # ↑ 실행할 때 함께 적은 값(폴더 이름 등)을 읽는다.
 
 import cv2
+cv2.setNumThreads(1)
+# ↑ [추가 2026-12-13] 본 프로세스의 OpenCV를 한 줄로. gpu_aug를 불러올 때 camera_sim_node가 cv2.resize를 한 번 돌려
+#   OpenCV 일꾼 묶음이 생기고, 그 상태로 사진 일꾼이 복제되면 일꾼의 setNumThreads가 잠금에 걸려 모두 멈췄다
 # ↑ 사진 파일을 읽는다.
 import numpy as np
 # ↑ 수학 도구.
