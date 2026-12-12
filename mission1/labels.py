@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 # ↑ 수학 도구 numpy를 np라는 짧은 이름으로 가져온다. 배열 계산과 난수에 쓴다.
 
-from mission1.bev import cells
+from mission1.bev import BEV_X, BEV_Y, cells
 from common.interfaces import CELL, GREEN, GRID_SHAPE, GRID_X, GRID_Y, LANE_X, NONE, RED, PerceptionOutput, VehicleState
 # ↑ 공용 상수(격자 칸 크기 CELL, 신호 값 NONE/RED/GREEN, 격자 범위, 차선 점의 x 위치)와
 # ↑ 인지 결과 양식(PerceptionOutput), 차 상태 양식(VehicleState)을 가져온다.
@@ -230,6 +230,23 @@ def label(scene, pose, track=None):
 # ■ 역할: [추가 2026-12-12 밤, 격자 형식] 사진 한 장의 격자 정답(칸 번호 묶음, mission1/bev.py의 5채널).
 #   장애물 = 전방 센서(라이다·전방 카메라·초음파) 광선이 닿은 점. 선·정지선 = 전방 사진에 보이고 장애물에 안 가린 바닥 점.
 #   왼쪽·오른쪽 실선은 도로 진행 방향 기준. 점선은 끊긴 곳도 이어서 칠한다(선이 지나는 자리를 배우게)
+# ■ 역할: 라이다·카메라에 보이는 장애물 점 중 '점 1개만 닿은 물체'의 점을 뺀다(격자 형식 정답에만 씀)
+#   [추가 2026-12-13 사용자] 차 옆·뒤 2m 넘게 떨어진 사람 다리·기둥에 점 1개만 닿은 경우가 놓친 작은 물체의 대부분이었다.
+#   그 정도는 실차 라이다에서도 잡음과 구분이 안 되고 멀어서 필요 없다 → 거리와 상관없이 정답에서 뺀다.
+#   점은 가장 가까운 물체 테두리에 붙이고, 격자 안에 2개 이상 남는 물체만 남긴다
+def drop_lone_hits(pts, polys):
+    if not len(pts):
+        return pts
+    def edge_dist(poly):
+        a, e = poly, np.roll(poly, -1, 0) - poly
+        u = np.clip(((pts[:, None] - a) * e).sum(-1) / np.maximum((e * e).sum(-1), 1e-12), 0, 1)
+        return np.hypot(*(pts[:, None] - a - u[..., None] * e).transpose(2, 0, 1)).min(1)
+    owner = np.argmin(np.stack([edge_dist(np.asarray(q, float)) for q in polys]), 0)
+    ins = ((pts >= [BEV_X[0], BEV_Y[0]]) & (pts < [BEV_X[1], BEV_Y[1]])).all(1)
+    n = np.bincount(owner[ins], minlength=len(polys))
+    return pts[n[owner] >= 2]
+
+
 def bev_label(scene, pose, track=None):
     tr = track or scene_track(scene)
     # ↑ 트랙 지도(미리 만든 것이 있으면 그것).
@@ -239,7 +256,7 @@ def bev_label(scene, pose, track=None):
     # ↑ 장애물 외곽(차 기준)과 높이.
     see = lambda q: pixel(q)[1] & ~hidden(q, polys, heights)
     # ↑ 바닥 점이 전방 사진에 보이고 장애물에 안 가렸는지.
-    src = dict(obs=cells(obstacle_grid(polys, heights, 'points')))
+    src = dict(obs=cells(drop_lone_hits(obstacle_grid(polys, heights, 'points'), polys)))
     # ↑ 장애물 채널: 센서 광선이 닿은 점들을 2.5cm 칸으로.
     s0 = tr.project([[st.x, st.y]])[0][0]
     # ↑ 차(뒷축)가 트랙을 따라 몇 m 지점에 있는지.
