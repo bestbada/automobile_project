@@ -88,6 +88,10 @@ def loss_fn(out, y):
 # ■ 역할: 맵 하나를 달리며 (입력, 정답 운전사 답)을 모은다. 운전은 정답 운전사·그물을 beta 비율로 섞고,
 #   일부 주행은 실행만 흔든다(정답은 깨끗하게). 끝내는 것은 판정기(도로 이탈·충돌 등)에 맡긴다.
 #   (설계의 '차로 중앙 35cm 이탈 시 종료'는 차로 변경 중 두 차로 사이를 지날 때도 걸려 뺐다)
+TRIM_TAU = 1.0
+# ↑ 치우침 보정이 밀림을 따라가는 시정수(초). 밀림 자체가 약 1초 동안 유지되므로 같은 크기로(사용자: 1~2초 안에 사라지게)
+
+
 def rollout(args):
     seed, beta, state_dict, shake, *rest = args
     variant = (rest[0] if rest and rest[0] else ('hard' if HARD else None))   # 맵 변형(maps/track.yaml의 묶음 이름). 어려운 맵 기본은 hard
@@ -102,7 +106,7 @@ def rollout(args):
         net.eval()
     env = Mission1Env()
     obs, _ = env.reset(seed, make_track(seed, variant=variant) if variant else None)
-    grids, vecs, ys, off, kick = [], [], [], 0.0, 0.0
+    grids, vecs, ys, off, kick, trim = [], [], [], 0.0, 0.0, 0.0
     done = trunc = False
     while not (done or trunc):
         g, v = features(obs)
@@ -114,12 +118,16 @@ def rollout(args):
             act = decide_step(net, g, v)
         if shake:
             off = 0.9 * off + rng.normal(0, 0.01)         # 천천히 변하는 옆 밀림
+            trim += (off - trim) * 0.1 / TRIM_TAU
+            # ↑ [추가 2026-12-13 사용자 결정 (가)] 실행 쪽 치우침 보정(실차 조향 트림처럼 계속 남는 치우침을 서서히 지움).
+            #   밀림은 경로 전체에 더해지는 계속된 치우침이라 정답 운전사가 못 고쳐, 여유 7~13cm를 먹고 어려운 맵 30개 중
+            #   3개에서 정답 운전사도 실패했다(docs/mission1/추적/정답운전사_흔들기/). 정답(ys)은 그대로 흔들기 전 출력
             # [추가 2026-12-12] 확 꺾기: 평균 8초(판단 0.1초 × 80번)에 한 번 경로를 8~20cm 한쪽으로(15~35cm는 정답 운전사도 10맵 중 3번 이탈) 틀고 1초 안팎에 사라지게.
             #   정답(ys)은 정답 운전사 값이라, 크게 벗어난 자리에서 돌아오는 법을 배운다
             if shake == 2 and rng.random() < 1 / 80:              # shake: 0 없음, 1 천천히 밀기만, 2 밀기 + 확 꺾기
                 kick = rng.choice([-1, 1]) * rng.uniform(.08, .20)
             kick *= 0.7
-            act = DecisionOutput(act.path_y + (off + kick) * np.minimum(PATH_X, 1.0), act.v_target, act.mode)
+            act = DecisionOutput(act.path_y + (off - trim + kick) * np.minimum(PATH_X, 1.0), act.v_target, act.mode)
         obs, _, done, trunc, _ = env.step(act)
     return pack(grids), np.array(vecs), np.array(ys), env.judge.result
 
