@@ -20,7 +20,7 @@ from common.interfaces import CELL, GREEN, GRID_SHAPE, GRID_X, GRID_Y, LANE_X, N
 from mission1.fake_perception import FRONT, ORG, DIR, SENSOR, FakePerception, P, raycast, visible
 # ↑ 차 앞끝 거리(FRONT), 센서 광선의 시작점(ORG)과 방향(DIR), 가짜 인지부, 센서 설정표(P),
 # ↑ 광선이 장애물에 닿는 거리 계산(raycast), 그 센서가 실제로 볼 수 있는지 판정(visible)을 가져온다.
-from mission1.scene import lamp_y, scene_track
+from mission1.scene import lamp_y, post_poly, scene_track
 # ↑ 신호등 안 등의 좌우 위치 계산 함수와, 장면 표 → 트랙 지도 변환 함수를 가져온다.
 
 W, H = 1024, 576
@@ -448,6 +448,10 @@ def scene_obstacles(scene, st, tr):
                 ring = d['leg_r'] * np.c_[np.cos(np.arange(12) * np.pi / 6), np.sin(np.arange(12) * np.pi / 6)]
                 polys.append(st.to_body(ring + [cx, cy]))
                 heights.append(d['leg_len'])
+    for q in scene.get('posts', []):                          # 실선 밖 기둥(2026-12-13): 바닥 모양 그대로
+        if np.hypot(q['x'] - st.x, q['y'] - st.y) < 6.0:
+            polys.append(st.to_body(post_poly(q)))
+            heights.append(q['h'])
     if scene.get('world'):
         for poly, top in venue_objects(scene['world'], LOBBY_INSIDE if 'hard' in scene else ()):
             if np.hypot(poly[:, 0].mean() - st.x, poly[:, 1].mean() - st.y) < 6.0:

@@ -111,22 +111,86 @@ def make_scene(seed):
 #   다른 도로 구간과 겹치지 않게 모든 도로에서 실선+0.25m 넘게 떨어진 자리만 쓴다. near=(x, y, r): 이 원 안에만(어려운 장면)
 def add_people(scene, tr, rng, near=None):
     people = []
+
+    def ok(p, gap=.7):
+        # ↑ 어려운 장면 원 안인지, 다른 사람과 gap(m) 넘게 떨어졌는지
+        return not (near and np.hypot(p[0] - near[0], p[1] - near[1]) > near[2]) and \
+            all(np.hypot(p[0] - q['x'], p[1] - q['y']) >= gap for q in people)
+
+    def person(p, yaw):
+        return dict(x=float(p[0]), y=float(p[1]), yaw=float(yaw), h=float(rng.uniform(1.6, 1.85)),
+                    shirt=rng.uniform(.05, .95, 3).tolist(), pants=rng.uniform(.05, .6, 3).tolist(),
+                    skin=(np.array([.95, .78, .65]) * rng.uniform(.55, 1.0)).tolist())
+
+    def hugging(s, side, edge):
+        # ↑ [추가 2026-12-13 사용자] 실선 바로 밖에 길 방향으로 선 사람(다리 두 개가 좌우로 나란히). edge = 실선 바깥 가장자리 → 안쪽 다리 가장자리(m)
+        #   다리가 하나라도 실선에 걸리거나 다른 도로에 가까우면 None
+        h = tr.xy(s, 0.0)[1]
+        yaw = h + rng.choice([0.0, np.pi]) + rng.uniform(-.3, .3)
+        p, _ = tr.xy(s, side * (tr.lane_pitch + LINE_HALF + edge + LEG_R + LEG_Y))
+        legs = p + LEG_Y * np.array([[-np.sin(yaw), np.cos(yaw)], [np.sin(yaw), -np.cos(yaw)]])
+        if (np.abs(tr.project(legs)[1]) - LEG_R < tr.lane_pitch + LINE_HALF).any():
+            return None
+        return p, yaw
+
     for _ in range(200):
         if len(people) >= rng.integers(6, 13):
             break
         side = rng.choice([-1, 1])
+        if rng.random() < .5:
+            # [추가 2026-12-13 사용자] 절반은 실선 바로 밖(다리 가장자리 1~10cm). 실선 옆 사람을 인지부가 격자에 칠하고 실선과 헷갈리지 않게
+            r = hugging(rng.uniform(0, tr.length), side, rng.uniform(.01, .10))
+            if r and ok(r[0]):
+                people.append(person(*r))
+            continue
         p, h = tr.xy(rng.uniform(0, tr.length), side * (tr.lane_pitch + rng.uniform(.3, 2.0)))
         if abs(tr.project(p[None])[1][0]) < tr.lane_pitch + .25:
             continue
-        if near and np.hypot(p[0] - near[0], p[1] - near[1]) > near[2]:
+        if not ok(p):
             continue
-        if any(np.hypot(p[0] - q['x'], p[1] - q['y']) < .7 for q in people):
-            continue
-        people.append(dict(x=float(p[0]), y=float(p[1]), yaw=float(rng.uniform(-np.pi, np.pi)), h=float(rng.uniform(1.6, 1.85)),
-                           shirt=rng.uniform(.05, .95, 3).tolist(), pants=rng.uniform(.05, .6, 3).tolist(),
-                           skin=(np.array([.95, .78, .65]) * rng.uniform(.55, 1.0)).tolist()))
+        people.append(person(p, rng.uniform(-np.pi, np.pi)))
+    # [추가 2026-12-13 사용자] 감독관 2~4명: 오른쪽 실선 밖(절반 1~10cm, 절반 10~90cm), 촬영 위치가 몰리는 정지선·장애물 앞 0~4m.
+    #   대회 때 감독관이 차 오른쪽을 따라 걷는다. 붙은 경우·떨어진 경우 둘 다(사용자: 실제 거리 모름)
+    marks = [t.s for t in tr.stops] + [o.s for o in tr.obstacles]
+    for _ in range(int(rng.integers(2, 5)) if marks else 0):
+        for _ in range(20):
+            r = hugging(marks[rng.integers(len(marks))] - rng.uniform(0, 4), -1,
+                        rng.uniform(.01, .10) if rng.random() < .5 else rng.uniform(.10, .90))
+            if r and ok(r[0], .5):
+                people.append(person(*r))
+                break
     scene['people'] = people
+    # [추가 2026-12-13 사용자] 실선 밖 기둥·말뚝 2~5개(좌우 모두, 절반은 실선 바로 밖 1~10cm). 대회장 기둥·가구처럼 실선 옆에 붙은
+    #   물체도 인지부는 격자에 칠하고 판단부는 무시하게. 절반은 촬영 위치가 몰리는 정지선·장애물 앞 0~4m
+    posts = []
+    for _ in range(int(rng.integers(2, 6))):
+        for _ in range(20):
+            s = marks[rng.integers(len(marks))] - rng.uniform(0, 4) if marks and rng.random() < .5 else rng.uniform(0, tr.length)
+            side, edge = rng.choice([-1, 1]), (rng.uniform(.01, .10) if rng.random() < .5 else rng.uniform(.10, 1.0))
+            round_, r = bool(rng.random() < .5), float(rng.uniform(.04, .30))
+            p, h = tr.xy(s, side * (tr.lane_pitch + LINE_HALF + edge + r * (1 if round_ else 1.42)))
+            q = dict(x=float(p[0]), y=float(p[1]), yaw=float(h + rng.uniform(-.3, .3)), r=r, round=round_,
+                     h=float(rng.uniform(.4, 2.5)), color=rng.uniform(.05, .95, 3).tolist())
+            if (np.abs(tr.project(post_poly(q))[1]) > tr.lane_pitch + LINE_HALF).all() and ok(p, .4) and \
+                    all(np.hypot(p[0] - o['x'], p[1] - o['y']) > .3 + o['r'] + r for o in posts):
+                posts.append(q)
+                break
+    scene['posts'] = posts
     return scene
+
+
+# ■ 역할: 기둥 하나의 바닥 모양(월드 다각형). 둥근 기둥은 12각형, 네모 기둥은 한 변 2r인 사각형. 정답(labels.py)과 배치 검사가 같이 쓴다.
+def post_poly(q):
+    if q['round']:
+        a = np.arange(12) * np.pi / 6
+        return np.c_[q['x'] + q['r'] * np.cos(a), q['y'] + q['r'] * np.sin(a)]
+    c, s = np.cos(q['yaw']), np.sin(q['yaw'])
+    loc = q['r'] * np.array([[1, 1], [-1, 1], [-1, -1], [1, -1]])
+    return np.c_[q['x'] + loc[:, 0] * c - loc[:, 1] * s, q['y'] + loc[:, 0] * s + loc[:, 1] * c]
+
+
+LEG_R, LEG_Y, LINE_HALF = .065, .10, .025
+# ↑ 사람 다리 반지름·몸 중심에서 다리까지(person_parts와 같은 값), 실선 반폭(m)
 
 
 # ■ 역할: 사람 한 명의 치수(몸 기준): 다리 2개(원기둥)·몸통·팔·머리. 정답(labels.py)과 Gazebo 모델이 같은 값을 쓴다.
@@ -410,6 +474,11 @@ def scene_sdf(scene, name='scene'):
                           # ↑ 선 모양: 진행 방향 6cm × 두 차로 폭(2×차로 간격) × 두께 2mm, 거의 흰색, 그림자 없음.
     for k, p in enumerate(scene.get('people', [])):
         body += _person(k, p)
+    for k, q in enumerate(scene.get('posts', [])):                           # 실선 밖 기둥(2026-12-13)
+        g = f"<cylinder><radius>{q['r']:.3f}</radius><length>{q['h']:.3f}</length></cylinder>" if q['round'] else _box(2 * q['r'], 2 * q['r'], q['h'])
+        pose = f"0 0 {q['h'] / 2:.3f} 0 0 0"
+        body += _link(f'post{k}', f"{q['x']:.4f} {q['y']:.4f} 0 0 0 {q['yaw']:.4f}",
+                      f'<collision name="c"><pose>{pose}</pose><geometry>{g}</geometry></collision>' + _visual('v', g, q['color'], pose))
     return f'<sdf version="1.6"><model name="{name}"><static>true</static>{body}</model></sdf>'
 
 

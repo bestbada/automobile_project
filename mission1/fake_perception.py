@@ -317,4 +317,27 @@ def make_clutter(tr, rng):
         # [추가 2026-12-13 사용자] 다리 두 개 감독관. 절반은 실선 바로 밖(0~10cm), 절반은 10~90cm. 차선 밖 상자 배치는 그대로(이 뒤 난수 순서는 바뀜)
         r2 = np.random.default_rng([int(rng.integers(1 << 30)), 41])
         walker.update(edge=float(r2.uniform(0, .10) if r2.random() < .5 else r2.uniform(.10, .90)), phase=float(r2.uniform(0, 6.3)))
+    if os.environ.get('WALKER2') == '1':
+        polys += hugging_clutter(tr, np.random.default_rng([int(rng.integers(1 << 30)), 43]), k)
     return polys, walker
+
+
+# ■ 역할: [추가 2026-12-13 사용자] 좌우 실선 밖에 붙어 선 사람(다리 두 개)·기둥. 실선 밖이면 어느 쪽이든 무시하도록(오른쪽 감독관만 있으면
+#   '오른쪽만 무시'로 배울 수 있음). 트랙 8m마다 평균 1개, 절반은 실선 바로 밖 1~10cm·절반 10~100cm. 사진 촬영(scene.add_people)과 같은 방식
+def hugging_clutter(tr, rng, k=1.0):
+    out = []
+    ring = lambda c, r, n=8: c + r * np.c_[np.cos(np.arange(n) * 2 * np.pi / n), np.sin(np.arange(n) * 2 * np.pi / n)]
+    for _ in range(rng.poisson(k * tr.length / 8.0)):
+        s, side = rng.uniform(0, tr.length), rng.choice([-1, 1])
+        edge = rng.uniform(.01, .10) if rng.random() < .5 else rng.uniform(.10, 1.0)
+        if rng.random() < .5:                                                # 사람: 길 방향으로 서서 다리가 좌우로 나란히
+            c0, _ = tr.xy(s, side * (tr.lane_pitch + LINE_HALF + edge + LEG_R))
+            c1, _ = tr.xy(s + rng.uniform(-.1, .1), side * (tr.lane_pitch + LINE_HALF + edge + LEG_R + LEG_GAP))
+            parts = [ring(c0, LEG_R), ring(c1, LEG_R)]
+        else:                                                                # 기둥: 둥근 것·네모난 것, 반지름(반변) 4~30cm
+            r = rng.uniform(.04, .30)
+            c0, h = tr.xy(s, side * (tr.lane_pitch + LINE_HALF + edge + r * 1.42))
+            parts = [ring(c0, r, 12)] if rng.random() < .5 else [ring(c0, r * 1.414, 4)]
+        if all((np.abs(tr.project(q)[1]) > tr.lane_pitch + LINE_HALF).all() for q in parts):
+            out += parts
+    return out

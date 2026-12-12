@@ -294,3 +294,13 @@ def test_walker_two_legs(monkeypatch):
         assert abs(d.min() - (tr.lane_pitch + fpm.LINE_HALF + fp.walker['edge'])) < .01
         edges.append(fp.walker['edge'])
     assert len(edges) >= 10 and min(edges) < .10 and max(edges) > .10   # 붙은 경우와 떨어진 경우 둘 다
+
+
+def test_hugging_clutter_both_sides():
+    """[2026-12-13] 실선에 붙은 사람·기둥: 좌우 모두, 모두 실선 밖, 붙은 것(10cm 안)도 있다"""
+    import mission1.fake_perception as fpm
+    polys = [(t, q) for seed in range(10) for t in [make_track(seed)] for q in fpm.hugging_clutter(t, np.random.default_rng(seed))]
+    d = [t.project(q)[1] for t, q in polys]
+    gap = np.array([np.abs(x).min() - t.lane_pitch - fpm.LINE_HALF for (t, _), x in zip(polys, d)])
+    side = np.array([x.mean() > 0 for x in d])
+    assert len(polys) >= 10 and (gap > 0).all() and (gap < .10).any() and side.any() and (~side).any()
