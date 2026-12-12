@@ -24,7 +24,7 @@ def launch_setup(context):
     subprocess.run(['killall', 'gzclient'])
     share = get_package_share_directory('simulation_pkg')
     world_file = os.path.join(share, 'worlds', LaunchConfiguration('world').perform(context))
-    model_file = os.path.join(share, 'models', 'cle53', 'model.sdf')
+    model_file = LaunchConfiguration('model').perform(context) or os.path.join(share, 'models', 'cle53', 'model.sdf')   # 미션1 그물 시험은 초음파 바닥 안 맞는 모델을 따로 넘김
 
     return [
         # gazebo_ros_init: /clock 발행 → sender의 지연·모터 모델이 시뮬 시간으로 돈다(실시간보다 느려도 실차와 같은 시간 척도)
@@ -72,6 +72,7 @@ def generate_launch_description():
     # 시간대 선택: track_real.world(오후) / track_real_morning / _noon / _cloudy / _night .world
     return LaunchDescription([
         DeclareLaunchArgument('world', default_value='track_real.world'),
+        DeclareLaunchArgument('model', default_value='', description='차 모델 sdf 경로(비우면 models/cle53/model.sdf)'),
         DeclareLaunchArgument('viewer', default_value='true', description='카메라 창(전방/후방/위성) 띄우기'),
         DeclareLaunchArgument('gui', default_value='true', description='Gazebo 3D 창. 시험할 때 false로 끄면 화면(카메라)이 덜 느려진다'),
         OpaqueFunction(function=launch_setup),
