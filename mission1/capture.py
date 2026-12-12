@@ -63,6 +63,14 @@ from concurrent.futures import ProcessPoolExecutor  # noqa: E402
 #   사람(add_people)은 그림에 안 들어가므로 사람 없이 만든 장면으로 그려도 같은 그림이다.
 def prerender_floor(seed, out):
     floor_sdf(make_hard_scene(seed), out)
+
+
+# ■ 역할: 촬영 위치의 차가 사람·기둥과 5cm 넘게 떨어졌는지. sample_pose는 장애물만 피한다.
+#   [추가 2026-12-13] 사람·기둥이 실선 바로 옆에 놓이면서(4daa167) 차가 사람과 겹친 자리로 순간이동하면 물리가 차를 밀어내
+#   '이동 확인 대기 20초 초과'로 묶음이 끊겼다(시드 8547, 차 중심~사람 0.37m). 사람은 팔까지 반경 0.3m(scene._person: 팔 0.24+0.045)
+def clear_of_people(st, scene):
+    objs = [(p['x'], p['y'], .3) for p in scene.get('people', [])] + [(q['x'], q['y'], q['r']) for q in scene.get('posts', [])]
+    return all(clearance(st, np.array([[x - r, y - r], [x + r, y - r], [x + r, y + r], [x - r, y + r]])) > .05 for x, y, r in objs)
 # ↑ 햇빛 메시지 만들기, 햇빛 무작위로 뽑기, 바닥 햇빛 조각 놓기 함수.
 
 PKG = os.path.join(ROOT, 'src/simulation_pkg')
@@ -390,7 +398,8 @@ def main():
                     # ↑ Gazebo가 꺼졌다는 오류를 내고 중단한다. 원인은 gazebo.log에서 본다.
                 st, focus = sample_pose(rng, tr, FOCUS), FOCUS
                 for tries in range(1000):                                    # 어려운 장면은 바닥 그림 가운데에서만 찍는다
-                    if (not hard or in_box(st)) and (focus != 'light' or label(scene, [st.x, st.y, st.yaw], tr).light_state):
+                    if (not hard or in_box(st)) and clear_of_people(st, scene) and \
+                            (focus != 'light' or label(scene, [st.x, st.y, st.yaw], tr).light_state):
                         break
                     # ↑ [추가 2026-12-13] 신호등 전용(--focus=light)은 정답에 신호등이 잡히는 위치만(커브 뒤 등이 화면 밖, 너무 가까워 위로 벗어남 제외)
                     if tries == 300:
