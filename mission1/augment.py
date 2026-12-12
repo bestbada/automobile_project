@@ -187,7 +187,7 @@ def augment_image(raw, scene, pose, rng):
 # ■ 역할: 차선 위에 센 반사광(하얗게 날아감)을 얹고, 하얗게 지워진 차선 점은 '안 보임'으로 정답을 바꾼다.
 #   [추가 2026-12-12 사용자] 통유리 대회장에서 햇빛이 차선을 하얗게 덮을 수 있다. 지워진 곳의 정답은 '차선 안 보임'(사용자 결정).
 #   판정: 점 둘레 9×9 화소의 70% 넘게 세 색 모두 245 이상이면 지워진 것으로 본다. lab(정답)을 그 자리에서 고친다.
-def lane_washout(img, lab, rng, p=.25):
+def lane_washout(img, lab, rng, p=.25, src=None):
     if rng.random() > p or not lab.lane_vis.any():
         return img
     k = rng.choice(np.flatnonzero(lab.lane_vis.ravel()))
@@ -210,6 +210,16 @@ def lane_washout(img, lab, rng, p=.25):
         u, v = int(round(uv[i][0])), int(round(uv[i][1]))
         if 0 <= v < frac.shape[0] and 0 <= u < frac.shape[1] and frac[v, u] > .7:
             lab.lane_vis.flat[i], lab.lane_y.flat[i] = 0, 0.0
+    if src is not None:
+        # ↑ [추가 2026-12-12 밤] 격자 형식 정답(칸 번호 묶음)도 하얗게 지워진 선·정지선 칸을 뺀다
+        from mission1.bev import BEV_X, BEV_Y, BEV_CELL
+        for name in ('left', 'dash', 'right', 'stop'):
+            ij = src[name]
+            if not len(ij):
+                continue
+            uv, ok = pixel(np.c_[BEV_X[0] + (ij[:, 0] + .5) * BEV_CELL, BEV_Y[0] + (ij[:, 1] + .5) * BEV_CELL, np.zeros(len(ij))])
+            u, v = np.clip(uv[:, 0].round().astype(int), 0, frac.shape[1] - 1), np.clip(uv[:, 1].round().astype(int), 0, frac.shape[0] - 1)
+            src[name] = ij[~(ok & (frac[v, u] > .7))]
     return out
 
 

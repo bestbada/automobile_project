@@ -23,7 +23,8 @@ from torch.utils.data import ConcatDataset, DataLoader, Dataset, get_worker_info
 
 from common.interfaces import CELL, GRID_SHAPE, GRID_X, GRID_Y
 from mission1.fake_perception import P as SIM
-from mission1.labels import brighten, label, obstacle_parts
+from mission1.bev import CHANNELS, render
+from mission1.labels import bev_label, brighten, label, obstacle_parts
 # ↑ 사진 밝기 맞추기, 정답 계산.
 from mission1.model import Model, loss_fn, prep
 # ↑ 그물, 손실 계산, 사진 → 그물 입력 변환.
@@ -76,16 +77,18 @@ class Shots(Dataset):
             img = brighten(img)
             # ↑ 변형을 껐으면 어두운 원본의 밝기만 맞춘다.
         lab = label(sc, r['pose'], self.tracks[r['scene']])
+        src = bev_label(sc, r['pose'], self.tracks[r['scene']])
+        # ↑ [추가 2026-12-12 밤] 격자 형식 정답(칸 번호 묶음 5채널)
         # ↑ 정답. 차 위치(pose)는 정답 계산에만 쓰고 그물에는 넣지 않는다.
         if self.aug:
             from mission1.augment import lane_washout
-            img = lane_washout(img, lab, self.rng, .125 if 'night' in sc.get('world', '') else .25)   # 밤 월드는 해가 없어 절반(실내 조명 반사만)
+            img = lane_washout(img, lab, self.rng, .125 if 'night' in sc.get('world', '') else .25, src)   # 밤 월드는 해가 없어 절반(실내 조명 반사만)
             # ↑ 4장 중 1장꼴로 차선 위에 센 반사광. 하얗게 지워진 차선 점은 정답도 '안 보임'으로 바뀐다(2026-12-12 사용자 결정).
         t = torch.from_numpy
         # ↑ numpy 배열 → 텐서 변환 함수의 짧은 이름.
         return dict(img=prep(img), scan=t(scan), us=t(us), lane_y=t(lab.lane_y), lane_vis=t(lab.lane_vis),
                     stop_exists=torch.tensor(float(lab.stopline_exists)), stop_dist=torch.tensor(float(lab.stopline_dist)),
-                    light=torch.tensor(int(lab.light_state)), grid=t(lab.occ_grid), conf=t(lab.conf),
+                    light=torch.tensor(int(lab.light_state)), grid=t(lab.occ_grid), conf=t(lab.conf), bev=t(render(src)),
                     **dict(zip(('grid_front', 'us_true'), map(t, obstacle_parts(sc, r['pose'], self.tracks[r['scene']])))))
         # ↑ 채점 전용 정답 2개(학습 손실에는 안 씀): 라이다·카메라가 보는 격자 칸, 초음파 6개별 가장 가까운 장애물 거리
         # ↑ 그물 입력 3가지 + 정답 7가지를 이름표와 함께 돌려준다. conf는 '채점 여부'다.
@@ -156,6 +159,8 @@ def evaluate(model, batches, dev):
     s = dict.fromkeys(('in3', 'se', 'n', 'vis', 'vis_n', 'ex', 'ex_n', 'd', 'd_n', 'li', 'li_n', 'hit', 'g', 'good', 'p', 'fh', 'fg', 'us', 'us_n'), 0.0)
     # ↑ 합계를 모을 칸들.
     near = lambda a: F.max_pool2d(a[:, None], 3, 1, 1)[:, 0]
+    bs = torch.zeros(4, len(CHANNELS))
+    # ↑ [추가 2026-12-12 밤] 격자 형식 채널별 (재현 맞은 칸, 정답 칸, 정밀 맞은 칸, 예측 칸). ±1칸(2.5cm) 어긋남은 맞음 = 약 3cm 기준
     # ↑ 격자에서 표시된 칸을 주변 한 칸씩 넓히는 함수(±1칸 어긋남은 맞은 것으로 치려고).
     for b in batches:
         # ↑ 묶음을 하나씩.
@@ -204,6 +209,11 @@ def evaluate(model, batches, dev):
         s['fh'] += float((f * near(p)).sum())
         s['fg'] += float(f.sum())
         # ↑ 라이다·카메라가 보는 칸만 따로 센 재현(위치를 알 수 있는 칸).
+        cm = c[:, [3, 0, 0, 0, 1], None, None]
+        pb, gb = (o['bev'] > 0).float() * cm, (b['bev'] >= .99).float() * cm
+        # ↑ 정답은 띠의 가운데(값 1)만, 예측은 확률 50% 넘는 칸
+        nb = lambda a: F.max_pool2d(a, 3, 1, 1)
+        bs += torch.stack([(gb * nb(pb)).sum((0, 2, 3)), gb.sum((0, 2, 3)), (pb * nb(gb)).sum((0, 2, 3)), pb.sum((0, 2, 3))]).cpu()
         mk, rk = US_MASK.to(dev), US_R.to(dev)
         rr = torch.where((p[:, None] > 0) & mk[None], rk[None], torch.full_like(rk[None], 99.)).amin((2, 3))
         pd = torch.where(rr < 99., rr, torch.zeros_like(rr))
@@ -218,7 +228,9 @@ def evaluate(model, batches, dev):
     return {'차선RMSE(cm)': 100 * div('se', 'n')**.5, '차선3cm(%)': 100 * div('in3', 'n'), '차선vis(%)': 100 * div('vis', 'vis_n'), '정지선있음(%)': 100 * div('ex', 'ex_n'),
             '정지선거리오차(cm)': 100 * div('d', 'd_n'), '신호(%)': 100 * div('li', 'li_n'),
             '격자재현(%)': 100 * div('hit', 'g'), '격자정밀(%)': 100 * div('good', 'p'),
-            '격자재현앞(%)': 100 * div('fh', 'fg'), '초음파거리(%)': 100 * div('us', 'us_n')}
+            '격자재현앞(%)': 100 * div('fh', 'fg'), '초음파거리(%)': 100 * div('us', 'us_n'),
+            **{f'{n}재현(%)': float(100 * bs[0, k] / bs[1, k].clamp(min=1)) for k, n in enumerate(CHANNELS)},
+            **{f'{n}정밀(%)': float(100 * bs[2, k] / bs[3, k].clamp(min=1)) for k, n in enumerate(CHANNELS)}}
     # ↑ 항목별 지표. 재현=정답 칸을 얼마나 찾았나, 정밀=예측한 칸이 얼마나 맞았나.
 
 

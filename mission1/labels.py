@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 # ↑ 수학 도구 numpy를 np라는 짧은 이름으로 가져온다. 배열 계산과 난수에 쓴다.
 
+from mission1.bev import cells
 from common.interfaces import CELL, GREEN, GRID_SHAPE, GRID_X, GRID_Y, LANE_X, NONE, RED, PerceptionOutput, VehicleState
 # ↑ 공용 상수(격자 칸 크기 CELL, 신호 값 NONE/RED/GREEN, 격자 범위, 차선 점의 x 위치)와
 # ↑ 인지 결과 양식(PerceptionOutput), 차 상태 양식(VehicleState)을 가져온다.
@@ -98,7 +99,7 @@ def obstacle_grid(polys, heights, keep=None):
     # ↑ 모든 칸이 0(비어 있음)인 격자를 만든다.
     if not polys:
         # ↑ 장애물이 하나도 없으면 아래를 실행한다.
-        return g
+        return np.zeros((0, 2)) if isinstance(keep, str) else g
         # ↑ 빈 격자를 그대로 돌려준다.
     dist, edge = raycast(polys, True)
     # ↑ 센서 광선마다 '처음 닿는 장애물까지 거리'와 '닿은 변의 번호'를 구한다.
@@ -108,8 +109,11 @@ def obstacle_grid(polys, heights, keep=None):
     # ↑ 무언가에 닿은 광선만 참.
     dist = np.where(hit, dist, 99.0)
     # ↑ 안 닿은 광선은 거리를 99m로 둔다(계산 오류 방지).
-    p = (ORG + dist[:, None] * DIR)[hit & visible(dist, h) & (SENSOR >= 0 if keep is None else keep)]      # 신경망은 전방 사진만 받으므로 후방 카메라 몫은 뺀다
+    p = (ORG + dist[:, None] * DIR)[hit & visible(dist, h) & (SENSOR >= 0 if keep is None or isinstance(keep, str) else keep)]      # 신경망은 전방 사진만 받으므로 후방 카메라 몫은 뺀다
     # ↑ 닿았고 센서가 실제로 볼 수 있는 광선만 남겨, 닿은 지점의 위치를 구한다.
+    if isinstance(keep, str):
+        return p
+        # ↑ [추가 2026-12-12 밤] 격자 형식(bev_label)은 닿은 점 위치 자체가 필요하다
     i = np.floor((p - [GRID_X[0], GRID_Y[0]]) / CELL).astype(int)
     # ↑ 그 위치가 격자의 몇 번째 칸인지 계산한다.
     i = i[((i >= 0) & (i < GRID_SHAPE)).all(1)]
@@ -221,6 +225,47 @@ def label(scene, pose, track=None):
     # ↑ 장애물이 있는 칸을 표시한 격자(차 뒤 1m~앞 3m, 좌우 1.5m, 5cm 칸, 80×60)를 구한다.
     return out
     # ↑ 완성된 정답을 돌려준다.
+
+
+# ■ 역할: [추가 2026-12-12 밤, 격자 형식] 사진 한 장의 격자 정답(칸 번호 묶음, mission1/bev.py의 5채널).
+#   장애물 = 전방 센서(라이다·전방 카메라·초음파) 광선이 닿은 점. 선·정지선 = 전방 사진에 보이고 장애물에 안 가린 바닥 점.
+#   왼쪽·오른쪽 실선은 도로 진행 방향 기준. 점선은 끊긴 곳도 이어서 칠한다(선이 지나는 자리를 배우게)
+def bev_label(scene, pose, track=None):
+    tr = track or scene_track(scene)
+    # ↑ 트랙 지도(미리 만든 것이 있으면 그것).
+    st = VehicleState(*pose)
+    # ↑ 촬영한 차 위치.
+    polys, heights = scene_obstacles(scene, st, tr)
+    # ↑ 장애물 외곽(차 기준)과 높이.
+    see = lambda q: pixel(q)[1] & ~hidden(q, polys, heights)
+    # ↑ 바닥 점이 전방 사진에 보이고 장애물에 안 가렸는지.
+    src = dict(obs=cells(obstacle_grid(polys, heights, 'points')))
+    # ↑ 장애물 채널: 센서 광선이 닿은 점들을 2.5cm 칸으로.
+    s0 = tr.project([[st.x, st.y]])[0][0]
+    # ↑ 차(뒷축)가 트랙을 따라 몇 m 지점에 있는지.
+    idx = (int(s0 / tr.ds) + np.arange(-int(1.5 / tr.ds), int(5.0 / tr.ds))) % len(tr.center)
+    c, nr = tr.center[idx], tr.nor[idx]
+    c, nr = np.vstack([c, (c[:-1] + c[1:]) / 2]), np.vstack([nr, (nr[:-1] + nr[1:]) / 2])
+    # ↑ 차 뒤 1.5m ~ 앞 5m의 도로 중심선, 2.5cm 간격(칸 크기와 같게)
+    for name, d in (('left', tr.lane_pitch), ('dash', 0.0), ('right', -tr.lane_pitch)):
+        b = st.to_body(c + d * nr)
+        # ↑ 중심선에서 옆으로 d만큼 옮긴 선(왼쪽 실선 +, 점선 0, 오른쪽 실선 -)을 차 기준 좌표로.
+        src[name] = cells(b[see(np.c_[b, np.zeros(len(b))])])
+        # ↑ 사진에 보이는 점만 칸으로 남긴다.
+    stop = []
+    for t in scene['stops']:
+        if abs((t['s'] - s0 + tr.length / 2) % tr.length - tr.length / 2) < 5.0:
+            # ↑ 트랙을 따라 앞뒤 5m 안의 정지선만(한 바퀴 이어짐을 고려).
+            dd = np.arange(-tr.lane_pitch, tr.lane_pitch, 0.02)
+            # ↑ 도로 폭 전체(왼쪽 실선~오른쪽 실선)를 2cm 간격으로.
+            b = st.to_body(tr.xy(np.full(len(dd), t['s']), dd)[0])
+            # ↑ 정지선 위 점들을 차 기준 좌표로.
+            stop.append(b[see(np.c_[b, np.zeros(len(b))])])
+            # ↑ 보이는 점만 모은다.
+    src['stop'] = cells(np.vstack(stop) if stop else np.zeros((0, 2)))
+    # ↑ 정지선 채널.
+    return src
+    # ↑ 채널 이름 → 칸 번호 묶음. 그림은 bev.render로 그린다.
 
 
 # ■ 역할: 어두운 사진을 평균 밝기가 비슷해지도록 밝게 만든다(확인용 그림에만 쓴다).
