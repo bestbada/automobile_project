@@ -7,15 +7,15 @@
 git fetch origin && git checkout sim/real-car-measurements && git pull
 source /opt/ros/humble/setup.bash
 colcon build --packages-select simulation_pkg camera_perception_pkg decision_making_pkg interfaces_pkg
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest tests -q     # 51개 통과해야 정상(약 1분)
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest tests -q     # 57개 통과해야 정상(약 1분)
 ```
-- 작업 브랜치는 `sim/real-car-measurements`이고, **main에는 아직 합치지 않았습니다.**
+- 작업 브랜치는 `sim/real-car-measurements`입니다. main은 `01106c2`(판단부 모방학습)까지 같고, 그 뒤 측정 원자료 커밋은 브랜치에만 있습니다.
 - 빌드한 뒤 `install/` 쪽 파일이 바뀌었는지 `cmp`로 확인합니다. 가끔 안 덮어씁니다.
 
 ## 지금 상태
 | 분야 | 상태 |
 |---|---|
-| 실차 측정 | 끝. `common/calibration/측정결과_20261211.md` (원자료는 개인 PC에만 있음) |
+| 실차 측정 | 끝. 결과 `common/calibration/측정결과_20261211.md`, 원자료·측정 프로그램·아두이노 코드 `common/calibration/measure_20261211/`(휴대폰 바퀴 영상만 없음) |
 | 차량 모델 | 직진·제동·드리프트·조향·좌우 차이를 실측에 맞춤(`vehicle_dynamics.yaml`). 2D와 Gazebo가 같은 모델 사용 |
 | 센서 | 실측 위치·각도·범위를 2D(`mission1/sim2d.yaml`)와 Gazebo(`models/cle53/model.sdf`)에 반영. 측정 문서 12·13절 |
 | 2D 정답 운전사 | 무작위 맵 100개, 공식 배치 A·B 각 40번 모두 완주 |
