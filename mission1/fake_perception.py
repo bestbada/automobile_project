@@ -312,7 +312,9 @@ def make_clutter(tr, rng):
                 box = p + np.array([[a, b], [-a, b], [-a, -b], [a, -b]]) @ np.array([[np.cos(yaw), np.sin(yaw)], [-np.sin(yaw), np.cos(yaw)]])
                 if (np.abs(tr.project(box)[1]) > tr.lane_pitch + .2).all():
                     polys.append(box)
-    walker = dict(ahead=rng.uniform(*c['walker_ahead']), gap=rng.uniform(*c['walker_gap'])) if rng.random() < k * c['walker'] else None
+    walker = dict(ahead=rng.uniform(*c['walker_ahead']), gap=rng.uniform(*c['walker_gap'])) if rng.random() < c['walker'] else None
+    # ↑ [수정 2026-12-13 사용자: 감독관은 단계식에서도 차를 따라다녀야 함] 감독관 비율은 물체 양(k)과 상관없이 c['walker'].
+    #   k=1이면 전과 같다(같은 난수, 같은 비교)
     if walker and os.environ.get('WALKER2') == '1':
         # [추가 2026-12-13 사용자] 다리 두 개 감독관. 절반은 실선 바로 밖(0~10cm), 절반은 10~90cm. 차선 밖 상자 배치는 그대로(이 뒤 난수 순서는 바뀜)
         r2 = np.random.default_rng([int(rng.integers(1 << 30)), 41])
