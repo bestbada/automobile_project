@@ -23,10 +23,11 @@ from torch.utils.data import ConcatDataset, DataLoader, Dataset, get_worker_info
 
 from common.interfaces import CELL, GRID_SHAPE, GRID_X, GRID_Y
 from mission1.fake_perception import P as SIM
-from mission1.bev import CHANNELS, render
-from mission1.labels import bev_label, brighten, label, obstacle_parts
+from mission1.bev import BEV_SHAPE, CHANNELS
+from mission1.gpu_aug import blank, finish
+from mission1.labels import H, W, bev_label, brighten, label, obstacle_parts
 # ↑ 사진 밝기 맞추기, 정답 계산.
-from mission1.model import Model, loss_fn, prep
+from mission1.model import Model, loss_fn
 # ↑ 그물, 손실 계산, 사진 → 그물 입력 변환.
 from mission1.scene import cached_track
 # ↑ 장면 표 → 트랙 지도.
@@ -65,30 +66,34 @@ class Shots(Dataset):
             # ↑ 만들어서 넣어 둔다.
         img, scan, us = cv2.imread(os.path.join(self.src, r['img'])), np.float32(r['scan']), np.float32(r['us'])
         # ↑ 사진 원본, 라이다 360개, 초음파 6개.
-        if self.aug:
-            # ↑ 변형을 켰으면 아래를 실행한다.
-            from mission1.augment import augment_image, augment_sensors
-            # ↑ 변형 함수(ROS 환경이 필요해서 쓸 때만 불러온다).
-            img = augment_image(img, sc, r['pose'], self.rng)
-            # ↑ 사진에 역광·밝기·색조·흐림·노이즈를 무작위로 입힌다.
-            scan, us = augment_sensors(scan, us, self.rng)
-            # ↑ 센서값도 조금 틀리거나 빠지게 한다.
-        else:
-            img = brighten(img)
-            # ↑ 변형을 껐으면 어두운 원본의 밝기만 맞춘다.
         lab = label(sc, r['pose'], self.tracks[r['scene']])
+        # ↑ 정답. 차 위치(pose)는 정답 계산에만 쓰고 그물에는 넣지 않는다.
         src = bev_label(sc, r['pose'], self.tracks[r['scene']])
         # ↑ [추가 2026-12-12 밤] 격자 형식 정답(칸 번호 묶음 5채널)
-        # ↑ 정답. 차 위치(pose)는 정답 계산에만 쓰고 그물에는 넣지 않는다.
         if self.aug:
-            from mission1.augment import lane_washout
-            img = lane_washout(img, lab, self.rng, .125 if 'night' in sc.get('world', '') else .25, src)   # 밤 월드는 해가 없어 절반(실내 조명 반사만)
+            # ↑ [바꿈 2026-12-13 사용자: GPU로 할 수 있는 것은 GPU로] 여기서는 무작위 값·작은 그림만 만들고,
+            #   화소 계산(사진 변형·반사광·그물 입력·격자 그리기)은 학습 반복에서 gpu_aug.finish가 GPU로 한다.
+            #   난수 순서는 예전(augment_image → augment_sensors → lane_washout)과 같다
+            from mission1.augment import augment_sensors
+            from mission1.gpu_aug import plan_image, plan_washout
+            plan = plan_image(img, sc, r['pose'], self.rng, lab)
+            scan, us = augment_sensors(scan, us, self.rng)
+            # ↑ 센서값도 조금 틀리거나 빠지게 한다.
+            plan = plan_washout(plan, lab, self.rng, .125 if 'night' in sc.get('world', '') else .25)   # 밤 월드는 해가 없어 절반(실내 조명 반사만)
             # ↑ 4장 중 1장꼴로 차선 위에 센 반사광. 하얗게 지워진 차선 점은 정답도 '안 보임'으로 바뀐다(2026-12-12 사용자 결정).
+        else:
+            img, plan = brighten(img), blank()
+            # ↑ 변형을 껐으면 어두운 원본의 밝기만 맞춘다.
+        hard = np.zeros((len(CHANNELS), *BEV_SHAPE), np.uint8)
+        for k, name in enumerate(CHANNELS):
+            hard[k, src[name][:, 0], src[name][:, 1]] = 1
+        # ↑ 격자 정답은 칸 그림(0/1)으로 넘기고, 부드러운 띠는 GPU가 그린다(반사광으로 지워진 칸을 뺀 뒤)
         t = torch.from_numpy
         # ↑ numpy 배열 → 텐서 변환 함수의 짧은 이름.
-        return dict(img=prep(img), scan=t(scan), us=t(us), lane_y=t(lab.lane_y), lane_vis=t(lab.lane_vis),
+        return dict(img=t(img), scan=t(scan), us=t(us), lane_y=t(lab.lane_y), lane_vis=t(lab.lane_vis),
                     stop_exists=torch.tensor(float(lab.stopline_exists)), stop_dist=torch.tensor(float(lab.stopline_dist)),
-                    light=torch.tensor(int(lab.light_state)), grid=t(lab.occ_grid), conf=t(lab.conf), bev=t(render(src)),
+                    light=torch.tensor(int(lab.light_state)), grid=t(lab.occ_grid), conf=t(lab.conf), bev=t(hard),
+                    **{k: t(v) for k, v in plan.items()},
                     **dict(zip(('grid_front', 'us_true'), map(t, obstacle_parts(sc, r['pose'], self.tracks[r['scene']])))))
         # ↑ 채점 전용 정답 2개(학습 손실에는 안 씀): 라이다·카메라가 보는 격자 칸, 초음파 6개별 가장 가까운 장애물 거리
         # ↑ 그물 입력 3가지 + 정답 7가지를 이름표와 함께 돌려준다. conf는 '채점 여부'다.
@@ -110,7 +115,8 @@ class Real(Dataset):
         r, z = self.rows[k], {key: torch.zeros_like(v) for key, v in self.like.items() if key != 'img'}
         img = cv2.imread(r['img'])
         img = img[:img.shape[1] * 9 // 16]                   # 4:3 → 16:9. 위쪽을 남긴다(신호등이 화면 위쪽에 있음)
-        z.update(img=prep(brighten(img)), light=torch.tensor(int(r['light'])), conf=torch.tensor([0., 0., 1., 0.]))
+        z.update(img=torch.from_numpy(cv2.resize(brighten(img), (W, H))), light=torch.tensor(int(r['light'])), conf=torch.tensor([0., 0., 1., 0.]))
+        # ↑ [바꿈 2026-12-13] 그물 입력은 GPU(gpu_aug.finish)가 만들므로 시뮬 사진과 같은 1024×576 원본으로 맞춰 넘긴다
         return z
 
 
@@ -164,7 +170,8 @@ def evaluate(model, batches, dev):
     # ↑ 격자에서 표시된 칸을 주변 한 칸씩 넓히는 함수(±1칸 어긋남은 맞은 것으로 치려고).
     for b in batches:
         # ↑ 묶음을 하나씩.
-        b = {k: v.to(dev) for k, v in b.items()}
+        b = finish({k: v.to(dev, non_blocking=True) for k, v in b.items()})
+        # ↑ [바꿈 2026-12-13] 사진 변형·그물 입력·격자 그림은 GPU에서(gpu_aug.finish)
         # ↑ 계산 장치로 옮긴다.
         with torch.autocast(dev, enabled=dev == 'cuda'):
             # ↑ GPU에서는 반정밀도 숫자를 섞어 빠르게 계산한다(AMP).
@@ -304,7 +311,9 @@ def main():
         # ↑ 항목별 손실 합계.
         for b in train:
             # ↑ 사진 묶음을 하나씩.
-            b = {k: v.to(dev) for k, v in b.items()}
+            with torch.no_grad():
+                b = finish({k: v.to(dev, non_blocking=True) for k, v in b.items()})
+            # ↑ [바꿈 2026-12-13] 사진 변형·그물 입력·격자 그림은 GPU에서(gpu_aug.finish)
             # ↑ 계산 장치로 옮긴다.
             with torch.autocast(dev, enabled=dev == 'cuda'):
                 # ↑ AMP.

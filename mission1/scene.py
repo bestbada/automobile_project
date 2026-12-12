@@ -1,5 +1,10 @@
 """인지부 학습용 Gazebo 장면: 공식 트랙 위에 장애물·신호등·정지선을 무작위로 놓는다(시드 하나 = 장면 하나).
 장면은 JSON으로 저장할 수 있는 dict. 정답(labels.py)은 이 dict만 보고 계산한다."""
+import hashlib
+import json
+import os
+import pickle
+
 import numpy as np
 # ↑ 수학 도구 numpy를 np라는 짧은 이름으로 가져온다. 난수 생성과 배열(숫자 묶음) 계산에 쓴다.
 
@@ -136,9 +141,30 @@ def person_parts(p):
 TRACKS = {}
 
 
+TRACK_DIR = os.path.expanduser('~/.cache/cle53_tracks')
+# ↑ [추가 2026-12-13] 어려운 맵 장면 트랙 저장 폴더(장면 하나 약 7초, 학습 시작 때 728장면이 25분 걸렸다)
+
+
 def cached_track(scene):
     if scene['seed'] not in TRACKS:
-        TRACKS[scene['seed']] = scene_track(scene)
+        if 'hard' not in scene:
+            TRACKS[scene['seed']] = scene_track(scene)
+            # ↑ 공식 트랙 장면은 바로 만들어진다(저장 안 함)
+        else:
+            key = hashlib.sha1(json.dumps(scene, sort_keys=True).encode()).hexdigest()
+            # ↑ 장면 내용 전체가 열쇠: 장면이나 생성 설정이 바뀌면 다른 파일이 되어 다시 만든다
+            path = os.path.join(TRACK_DIR, f"{scene['seed']}_{key[:16]}.pkl")
+            try:
+                with open(path, 'rb') as f:
+                    TRACKS[scene['seed']] = pickle.load(f)
+            except (OSError, EOFError, pickle.UnpicklingError):
+                TRACKS[scene['seed']] = tr = scene_track(scene)
+                os.makedirs(TRACK_DIR, exist_ok=True)
+                tmp = f'{path}.{os.getpid()}'
+                with open(tmp, 'wb') as f:
+                    pickle.dump(tr, f)
+                os.replace(tmp, path)
+                # ↑ 다 쓴 뒤 이름을 바꿔, 동시에 읽는 쪽이 반쯤 쓴 파일을 보지 않게
     return TRACKS[scene['seed']]
 
 
