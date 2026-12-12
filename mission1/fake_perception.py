@@ -98,7 +98,7 @@ class FakePerception:
     def __init__(self, track, rng, noise=True):
         self.tr, self.rng, self.k = track, rng, float(noise)
         self.mem = np.zeros((0, 3))      # 본 장애물 점: 월드 x, y, 본 시각
-        self.lmem = np.zeros((0, 4))     # 본 선·정지선 점: 월드 x, y, 채널(1 실선, 2 점선, 3 정지선), 본 시각
+        self.lmem = np.zeros((0, 4))     # 본 선·정지선 점: 월드 x, y, 채널(1 왼쪽 실선, 2 점선, 3 오른쪽 실선, 4 정지선), 본 시각
         self.stop = None                 # 화면에서 사라진 정지선 추적: [다음 정지선 거리, 오차]
         self.light = [NONE, NONE, 0.0]   # 내보내는 값, 바뀔 값, 바뀔 시각
         self.clutter, self.walker = make_clutter(track, rng) if noise else ([], None)   # 차선 밖 물체(판단부는 무시해야 함)
@@ -219,7 +219,9 @@ class FakePerception:
         # ↑ 차 뒤 2m ~ 앞 5m의 도로 중심선. 점 사이(5cm)에 가운데 점을 더해 2.5cm 간격으로
         polys = [state.to_body(p) for p in [o.poly for o in tr.obstacles] + self.clutter]
         seen = []
-        for ch, d in ((1, tr.lane_pitch), (2, 0.0), (1, -tr.lane_pitch)):
+        lr = (3, 1) if self.k and self.rng.random() < n['type_error'] else (1, 3)
+        # ↑ 가끔(type_error) 왼쪽·오른쪽 실선을 뒤바꿔 칠한다: 인지부가 실선 하나만 볼 때 헷갈리는 실수 흉내
+        for ch, d in ((lr[0], tr.lane_pitch), (2, 0.0), (lr[1], -tr.lane_pitch)):
             if self.k and self.rng.random() < n['drop_line']:
                 continue
             off = d + self.k * (self.rng.normal(0, n['line']) + self.rng.normal(0, n['point'] / 2, len(c)))
@@ -229,7 +231,7 @@ class FakePerception:
             if abs((st.s - s0 + tr.length / 2) % tr.length - tr.length / 2) < 5.0:
                 (p0, h), dd = tr.xy(st.s), np.arange(-tr.lane_pitch, tr.lane_pitch, 0.02)
                 e = self.k * self.rng.normal(0, P['stop_noise'])
-                seen.append((3, p0 + np.c_[np.cos(h), np.sin(h)] * e + dd[:, None] * np.c_[-np.sin(h), np.cos(h)]))
+                seen.append((4, p0 + np.c_[np.cos(h), np.sin(h)] * e + dd[:, None] * np.c_[-np.sin(h), np.cos(h)]))
                 # ↑ 정지선: 도로 폭 전체를 가로지르는 선(앞뒤 오차 stop_noise)
         add = []
         for ch, w in seen:
@@ -254,7 +256,7 @@ class FakePerception:
             m = self.rng.poisson(P['grid_false'] * GRID_SHAPE[0] * GRID_SHAPE[1])
             pts = np.vstack([pts, np.c_[self.rng.uniform(*BEV_X, m), self.rng.uniform(*BEV_Y, m)]])
             # ↑ 장애물 놓침·헛보임(5cm 칸 기준 비율을 같은 넓이로)
-        self.src = dict(obs=cells(pts), **{k: cells(b[self.lmem[:, 2] == i]) for i, k in ((1, 'solid'), (2, 'dash'), (3, 'stop'))})
+        self.src = dict(obs=cells(pts), **{k: cells(b[self.lmem[:, 2] == i]) for i, k in ((1, 'left'), (2, 'dash'), (3, 'right'), (4, 'stop'))})
 
     def observe(self, state, nxt, t):
         out = PerceptionOutput()

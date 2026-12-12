@@ -11,7 +11,7 @@ def test_features_and_net_shapes():
     obs, _ = Mission1Env().reset(1)
     src, v = features(obs)
     g = render(src)
-    assert g.shape == (4, *BEV_SHAPE) and g[1].max() > .9           # 출발 자리에서 실선이 보인다
+    assert g.shape == (5, *BEV_SHAPE) and g[2].max() > .9 and g[3].max() > .9   # 출발 자리(오른쪽 차로)에서 점선·오른쪽 실선이 보인다
     flat, n = pack([src, src])
     assert all((unpack(flat, n, 1)[k] == src[k]).all() for k in src)   # 저장 형식으로 묶었다 풀어도 같다
     y = Net(len(v))(torch.tensor(g[None]), torch.tensor(v[None]))

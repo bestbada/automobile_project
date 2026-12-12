@@ -31,7 +31,7 @@ HARD = False                          # --hard: 어려운 맵. main에서 Pool�
 KICK = True                           # --nokick: 학습 주행에서 확 꺾기를 끈다(천천히 밀기는 그대로). 튼튼함 평가는 늘 켬
 
 
-# [바꿈 2026-12-12 밤, 사용자 결정 '격자로 갈아엎자'] 입력 = 격자 4장(장애물·실선·점선·정지선, 2.5cm, mission1/bev.py) + 숫자 25개.
+# [바꿈 2026-12-12 밤, 사용자 결정 '격자로 갈아엎자'] 입력 = 격자 5장(장애물·왼쪽 실선·점선·오른쪽 실선·정지선, 2.5cm, mission1/bev.py) + 숫자 25개.
 #   전에는 장애물 격자 1장(10cm, 0/1) + 숫자 88개(차선 3줄×10점 등)라, 판단부가 '이 칸이 실선 밖인가'를 스스로 계산해야 했다.
 #   차선 숫자는 뺐다(그물이 격자의 선을 쓰게). 옛 그물·데이터: ~/cle53_data/backup_before_grid_20261212/
 FEAT = 64 * 4 * 4                                 # CNN이 내는 특징 수
@@ -46,12 +46,12 @@ def features(obs):
     return obs['bev'], vec.astype(np.float32)
 
 
-# ■ 역할: 판단부 그물. 격자 4장 → CNN, 숫자 벡터와 합쳐 MLP → 경로 10점·목표 속도·정지 점수.
+# ■ 역할: 판단부 그물. 격자 5장 → CNN, 숫자 벡터와 합쳐 MLP → 경로 10점·목표 속도·정지 점수.
 class Net(nn.Module):
     def __init__(self, n_vec):
         super().__init__()
         c = lambda i, o, k=3: [nn.Conv2d(i, o, k, 2, k // 2), nn.ReLU()]
-        self.cnn = nn.Sequential(*c(4, 16, 5), *c(16, 32), *c(32, 64), *c(64, 64), nn.AdaptiveAvgPool2d((4, 4)), nn.Flatten())
+        self.cnn = nn.Sequential(*c(5, 16, 5), *c(16, 32), *c(32, 64), *c(64, 64), nn.AdaptiveAvgPool2d((4, 4)), nn.Flatten())
         # ↑ 180×200 → 90×100 → 45×50 → 23×25 → 12×13 → 4×4로 모음
         self.mlp = nn.Sequential(nn.Linear(FEAT + n_vec, 256), nn.ReLU(), nn.Linear(256, 128), nn.ReLU(), nn.Linear(128, 12))
 
