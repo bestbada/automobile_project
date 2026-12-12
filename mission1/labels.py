@@ -91,7 +91,8 @@ def hidden(p, polys, heights):
 # ■ 역할: 장애물 정답. 라이다·카메라·초음파 중 하나라도 볼 수 있는 장애물 겉면을 격자 칸에 표시한다.
 # [수정 2026-12-11] 이유: 전에 쓰던 가짜 인지부는 ① 장애물 높이를 모두 0.35m로 보고
 #   ② 초음파가 본 물체를 센서 정면에 있는 것으로 뭉뚱그려, 실제 위치와 다른 칸을 정답으로 만들었다
-def obstacle_grid(polys, heights):
+def obstacle_grid(polys, heights, keep=None):
+    # ↑ keep=쓸 광선 표시(없으면 전방 사진에 해당하는 센서 전부: 라이다·카메라·초음파).
     # ↑ polys=장애물 외곽 목록(차 기준), heights=장애물 높이 목록.
     g = np.zeros(GRID_SHAPE, np.float32)
     # ↑ 모든 칸이 0(비어 있음)인 격자를 만든다.
@@ -107,7 +108,7 @@ def obstacle_grid(polys, heights):
     # ↑ 무언가에 닿은 광선만 참.
     dist = np.where(hit, dist, 99.0)
     # ↑ 안 닿은 광선은 거리를 99m로 둔다(계산 오류 방지).
-    p = (ORG + dist[:, None] * DIR)[hit & visible(dist, h) & (SENSOR >= 0)]      # 신경망은 전방 사진만 받으므로 후방 카메라 몫은 뺀다
+    p = (ORG + dist[:, None] * DIR)[hit & visible(dist, h) & (SENSOR >= 0 if keep is None else keep)]      # 신경망은 전방 사진만 받으므로 후방 카메라 몫은 뺀다
     # ↑ 닿았고 센서가 실제로 볼 수 있는 광선만 남겨, 닿은 지점의 위치를 구한다.
     i = np.floor((p - [GRID_X[0], GRID_Y[0]]) / CELL).astype(int)
     # ↑ 그 위치가 격자의 몇 번째 칸인지 계산한다.
@@ -322,3 +323,27 @@ if __name__ == '__main__':
     # ↑ 이 파일을 직접 실행했을 때만 아래를 실행한다(다른 파일이 가져다 쓸 때는 실행 안 함).
     main()
     # ↑ main()을 실행한다.
+
+
+# ■ 역할: 장애물 채점을 둘로 나누려고 정답을 따로 만든다(2026-12-12 사용자 결정).
+#   ① 앞 격자: 라이다·카메라가 보는 칸만(위치를 알 수 있는 칸). ② 초음파 6개별 '부채꼴 안 가장 가까운 장애물 거리'(없으면 0).
+#   초음파는 거리만 알고 방향은 모르므로, 차 옆·뒤 칸은 칸 위치 대신 거리로 채점한다.
+def obstacle_parts(scene, pose, track):
+    st = VehicleState(*pose)
+    polys = [st.to_body(o.poly) for o in track.obstacles]
+    heights = [o['height'] for o in scene['obstacles']]
+    us = np.zeros(6, np.float32)
+    if not polys:
+        return np.zeros(GRID_SHAPE, np.float32), us
+    front = obstacle_grid(polys, heights, (SENSOR == 0) | (SENSOR == 1))
+    dist, edge = raycast(polys, True)
+    hit = np.isfinite(dist)
+    d = np.where(hit, dist, 99.0)
+    ok = hit & visible(d, np.repeat(heights, [len(p) for p in polys])[edge])
+    q = ORG + d[:, None] * DIR
+    ok &= (q[:, 0] >= GRID_X[0]) & (q[:, 0] < GRID_X[1]) & (q[:, 1] >= GRID_Y[0]) & (q[:, 1] < GRID_Y[1])   # 격자 안만
+    for k in range(6):
+        m = ok & (SENSOR == 2 + k)
+        if m.any():
+            us[k] = d[m].min()
+    return front, us

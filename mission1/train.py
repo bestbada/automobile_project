@@ -1,8 +1,8 @@
 """미션 1 인지부 그물 학습.
-실행(저장소 루트): timeout 3600 python3 -m mission1.train <촬영 폴더> <저장할 .pt> [에폭=200] [--clean] [--all]
+실행(저장소 루트): timeout 3600 python3 -m mission1.train <촬영 폴더> <저장할 .pt> [에폭=200] [--clean] [--all] [--init=<pt>] [--real=<목록>]
   --clean: 변형(노이즈·역광·색조)을 끄고 밝기만 맞춘 사진으로 학습한다(ROS 환경이 없어도 된다).
   --all  : 검증용을 떼지 않고 전부 학습하고, 같은 사진으로 평가한다(외울 수 있는지 보는 '과적합 시험').
-기본은 장면 번호 기준 뒤쪽 20% 장면을 검증용으로 떼어 놓고, 학습에는 쓰지 않는다."""
+기본은 장면 번호순 5개마다 하나(20%)를 검증용으로 떼어 놓고, 학습에는 쓰지 않는다."""
 import json
 # ↑ 촬영 기록 파일을 읽는 데 쓴다.
 import os
@@ -18,14 +18,16 @@ import torch
 # ↑ 신경망 도구.
 import torch.nn.functional as F
 # ↑ 평가에서 '주변 한 칸까지 넓히기'에 쓴다.
-from torch.utils.data import DataLoader, Dataset, get_worker_info
+from torch.utils.data import ConcatDataset, DataLoader, Dataset, get_worker_info
 # ↑ 사진을 여러 일꾼(워커)이 나눠 읽어 묶음으로 건네주는 도구.
 
-from mission1.labels import brighten, label
+from common.interfaces import CELL, GRID_SHAPE, GRID_X, GRID_Y
+from mission1.fake_perception import P as SIM
+from mission1.labels import brighten, label, obstacle_parts
 # ↑ 사진 밝기 맞추기, 정답 계산.
 from mission1.model import Model, loss_fn, prep
 # ↑ 그물, 손실 계산, 사진 → 그물 입력 변환.
-from mission1.scene import scene_track
+from mission1.scene import cached_track
 # ↑ 장면 표 → 트랙 지도.
 
 BATCH, WORKERS, LR = 16, 10, 5e-4
@@ -41,6 +43,8 @@ class Shots(Dataset):
         self.scenes = {s['seed']: s for s in map(json.loads, open(os.path.join(src, 'scenes.jsonl')))}
         # ↑ '장면 번호 → 장면 표'.
         self.tracks = {}
+        for sc in {r['scene']: self.scenes[r['scene']] for r in rows}.values():   # 트랙을 미리 만들어 일꾼이 물려받게 한다
+            self.tracks[sc['seed']] = cached_track(sc)                          #   (일꾼마다 다시 만들면 에폭당 수 분)
         # ↑ 한 번 만든 트랙 지도를 넣어 두는 곳(같은 장면은 다시 만들지 않는다).
         self.rng = np.random.default_rng(0)
         # ↑ 변형에 쓰는 난수 생성기. 일꾼마다·에폭마다 seed_worker가 새것으로 바꾼다.
@@ -56,7 +60,7 @@ class Shots(Dataset):
         # ↑ 그 사진의 장면 표.
         if r['scene'] not in self.tracks:
             # ↑ 이 장면의 지도를 아직 안 만들었으면 아래를 실행한다.
-            self.tracks[r['scene']] = scene_track(sc)
+            self.tracks[r['scene']] = cached_track(sc)
             # ↑ 만들어서 넣어 둔다.
         img, scan, us = cv2.imread(os.path.join(self.src, r['img'])), np.float32(r['scan']), np.float32(r['us'])
         # ↑ 사진 원본, 라이다 360개, 초음파 6개.
@@ -77,8 +81,30 @@ class Shots(Dataset):
         # ↑ numpy 배열 → 텐서 변환 함수의 짧은 이름.
         return dict(img=prep(img), scan=t(scan), us=t(us), lane_y=t(lab.lane_y), lane_vis=t(lab.lane_vis),
                     stop_exists=torch.tensor(float(lab.stopline_exists)), stop_dist=torch.tensor(float(lab.stopline_dist)),
-                    light=torch.tensor(int(lab.light_state)), grid=t(lab.occ_grid), conf=t(lab.conf))
+                    light=torch.tensor(int(lab.light_state)), grid=t(lab.occ_grid), conf=t(lab.conf),
+                    **dict(zip(('grid_front', 'us_true'), map(t, obstacle_parts(sc, r['pose'], self.tracks[r['scene']])))))
+        # ↑ 채점 전용 정답 2개(학습 손실에는 안 씀): 라이다·카메라가 보는 격자 칸, 초음파 6개별 가장 가까운 장애물 거리
         # ↑ 그물 입력 3가지 + 정답 7가지를 이름표와 함께 돌려준다. conf는 '채점 여부'다.
+
+
+# ■ 역할: 주최측 실차 사진(카메라 각도가 우리와 다름). 사진은 통째로 넣고 신호등만 채점한다(conf = [0, 0, 1, 0]).
+#   목록 파일: 한 줄에 {"img": 절대 경로, "light": 0 없음 / 1 빨강(노랑 포함) / 2 초록}. 2026-12-12 사용자 결정
+class Real(Dataset):
+    def __init__(self, path, like):
+        self.rows = [json.loads(l) for l in open(path)]
+        self.like_ds, self.like = like, None                 # 시뮬 사진 한 장의 정답(빈 칸 모양을 맞추려고)
+
+    def __len__(self):
+        return len(self.rows)
+
+    def __getitem__(self, k):
+        if self.like is None:                                # 일꾼 안에서 처음 쓸 때 계산. 본 프로세스에서 미리 읽으면
+            self.like = self.like_ds[0]                      #   OpenCV 잠금이 잡힌 채 일꾼이 복제돼 모두 멈췄다(2026-12-12)
+        r, z = self.rows[k], {key: torch.zeros_like(v) for key, v in self.like.items() if key != 'img'}
+        img = cv2.imread(r['img'])
+        img = img[:img.shape[1] * 9 // 16]                   # 4:3 → 16:9. 위쪽을 남긴다(신호등이 화면 위쪽에 있음)
+        z.update(img=prep(brighten(img)), light=torch.tensor(int(r['light'])), conf=torch.tensor([0., 0., 1., 0.]))
+        return z
 
 
 # ■ 역할: 사진 읽는 일꾼이 시작할 때 한 번 불린다. OpenCV가 혼자 여러 코어를 쓰지 않게 하고, 난수를 새로 정한다.
@@ -87,14 +113,34 @@ def seed_worker(_):
     # ↑ 일꾼 10명이 각자 코어 하나만 쓰게 한다(서로 밀치면 오히려 느려진다).
     info = get_worker_info()
     # ↑ 이 일꾼의 정보.
-    info.dataset.rng = np.random.default_rng(info.seed)
+    for ds in getattr(info.dataset, 'datasets', [info.dataset]):     # 섞은 묶음이면 시뮬 사진 쪽에 난수를 준다
+        ds.rng = np.random.default_rng(info.seed)
     # ↑ 일꾼마다·에폭마다 다른 씨앗(seed)으로 난수 생성기를 만든다 → 같은 변형이 되풀이되지 않는다.
 
 
 # ■ 역할: 사진 묶음을 일꾼 10명으로 읽어 오는 장치를 만든다.
 def loader(ds, shuffle):
-    return DataLoader(ds, BATCH, shuffle=shuffle, num_workers=WORKERS, worker_init_fn=seed_worker)
+    return DataLoader(ds, BATCH, shuffle=shuffle, num_workers=WORKERS, worker_init_fn=seed_worker, persistent_workers=True)
     # ↑ shuffle=True면 매 에폭 순서를 섞는다. 일꾼은 에폭마다 새로 뜬다.
+
+
+# ■ 역할: 초음파 6개마다 '부채꼴 안 격자 칸'과 그 칸까지 거리를 미리 계산한다(평가에서 그물 격자 → 초음파별 거리).
+#   칸 중심이 부채꼴 가장자리에서 한 칸 너비만큼 벗어나도 넣는다(정답 점이 칸 끝에 걸릴 수 있어서).
+def us_cells():
+    cx = GRID_X[0] + (np.arange(GRID_SHAPE[0]) + .5) * CELL
+    cy = GRID_Y[0] + (np.arange(GRID_SHAPE[1]) + .5) * CELL
+    X, Y = np.meshgrid(cx, cy, indexing='ij')
+    R, M = [], []
+    for sx, sy, h in SIM['ultrasonic']:
+        r = np.hypot(X - sx, Y - sy)
+        a = np.abs((np.arctan2(Y - sy, X - sx) - h + np.pi) % (2 * np.pi) - np.pi)
+        M.append((a <= SIM['ultrasonic_cone'] + CELL / np.maximum(r, CELL)) & (r > SIM['ultrasonic_range'][0]) & (r < SIM['ultrasonic_range'][1]))
+        R.append(r)
+    return torch.tensor(np.array(M)), torch.tensor(np.array(R), dtype=torch.float32)
+
+
+US_MASK, US_R = us_cells()
+US_TOL = 0.10            # 초음파 거리 채점: 10cm 안이면 맞음
 
 
 # ■ 역할: 그물의 실력을 항목별로 잰다. 정답의 conf가 0인 항목은 세지 않는다.
@@ -103,7 +149,7 @@ def evaluate(model, batches, dev):
     # ↑ batches=사진 묶음들, dev=계산 장치('cuda' 또는 'cpu').
     model.eval()
     # ↑ 평가 상태로 바꾼다.
-    s = dict.fromkeys(('se', 'n', 'vis', 'vis_n', 'ex', 'ex_n', 'd', 'd_n', 'li', 'li_n', 'hit', 'g', 'good', 'p'), 0.0)
+    s = dict.fromkeys(('in3', 'se', 'n', 'vis', 'vis_n', 'ex', 'ex_n', 'd', 'd_n', 'li', 'li_n', 'hit', 'g', 'good', 'p', 'fh', 'fg', 'us', 'us_n'), 0.0)
     # ↑ 합계를 모을 칸들.
     near = lambda a: F.max_pool2d(a[:, None], 3, 1, 1)[:, 0]
     # ↑ 격자에서 표시된 칸을 주변 한 칸씩 넓히는 함수(±1칸 어긋남은 맞은 것으로 치려고).
@@ -122,6 +168,7 @@ def evaluate(model, batches, dev):
         s['se'] += float(((o['lane_y'] - b['lane_y'])**2 * m).sum())
         # ↑ 차선 y 오차의 제곱 합.
         s['n'] += float(m.sum())
+        s['in3'] += float((((o['lane_y'] - b['lane_y']).abs() < .03) * m).sum())   # 차선 오차 3cm 안
         # ↑ 채점한 차선 점 수.
         s['vis'] += float((((o['lane_vis'] > 0) == (b['lane_vis'] > 0)) * c[:, 0, None, None]).sum())
         # ↑ '보이는가'를 맞힌 점 수.
@@ -149,12 +196,32 @@ def evaluate(model, batches, dev):
         # ↑ 예측 칸 중 정답이 ±1칸 안에 있는 칸 수.
         s['p'] += float(p.sum())
         # ↑ 예측 칸 수.
+        f = b['grid_front'] * c[:, 3, None, None]
+        s['fh'] += float((f * near(p)).sum())
+        s['fg'] += float(f.sum())
+        # ↑ 라이다·카메라가 보는 칸만 따로 센 재현(위치를 알 수 있는 칸).
+        mk, rk = US_MASK.to(dev), US_R.to(dev)
+        rr = torch.where((p[:, None] > 0) & mk[None], rk[None], torch.full_like(rk[None], 99.)).amin((2, 3))
+        pd = torch.where(rr < 99., rr, torch.zeros_like(rr))
+        t = b['us_true']
+        right = ((t == 0) & (pd == 0)) | ((t > 0) & (pd > 0) & ((pd - t).abs() < US_TOL))
+        s['us'] += float((right.float() * c[:, 3, None]).sum())
+        s['us_n'] += float(c[:, 3].sum()) * 6
+        # ↑ 초음파 6개별: 그물 격자에서 부채꼴 안 가장 가까운 칸 거리가 정답 거리와 10cm 안인지(둘 다 '없음'도 맞음).
+        # ↑ 예측 칸 수.
     div = lambda a, n: s[a] / max(s[n], 1)
     # ↑ 나누기(0으로 나누지 않게).
-    return {'차선RMSE(cm)': 100 * div('se', 'n')**.5, '차선vis(%)': 100 * div('vis', 'vis_n'), '정지선있음(%)': 100 * div('ex', 'ex_n'),
+    return {'차선RMSE(cm)': 100 * div('se', 'n')**.5, '차선3cm(%)': 100 * div('in3', 'n'), '차선vis(%)': 100 * div('vis', 'vis_n'), '정지선있음(%)': 100 * div('ex', 'ex_n'),
             '정지선거리오차(cm)': 100 * div('d', 'd_n'), '신호(%)': 100 * div('li', 'li_n'),
-            '격자재현(%)': 100 * div('hit', 'g'), '격자정밀(%)': 100 * div('good', 'p')}
+            '격자재현(%)': 100 * div('hit', 'g'), '격자정밀(%)': 100 * div('good', 'p'),
+            '격자재현앞(%)': 100 * div('fh', 'fg'), '초음파거리(%)': 100 * div('us', 'us_n')}
     # ↑ 항목별 지표. 재현=정답 칸을 얼마나 찾았나, 정밀=예측한 칸이 얼마나 맞았나.
+
+
+# ■ 역할: 98% 기준(2026-12-12 사용자): 차선 3cm 안·차선 vis·정지선 있음·신호·격자 재현·격자 정밀 모두 98% 이상
+def pass98(m):
+    # [수정 2026-12-12] 격자 재현을 둘로 나눔(사용자 결정): 라이다·카메라 칸은 위치(±1칸), 초음파는 거리(10cm)로
+    return all(m[k] >= 98 for k in ('차선3cm(%)', '차선vis(%)', '정지선있음(%)', '신호(%)', '격자재현앞(%)', '초음파거리(%)', '격자정밀(%)'))
 
 
 # ■ 역할: 지표 표를 한 줄 글자로 만든다.
@@ -173,8 +240,10 @@ def main():
     # ↑ 사진 기록을 모두 읽는다.
     seeds = sorted({r['scene'] for r in rows})
     # ↑ 장면 번호 목록.
-    val = set() if '--all' in sys.argv else set(seeds[-max(len(seeds) // 5, 1):])
-    # ↑ 검증용 장면: 뒤쪽 20%. 장면 단위로 떼어야 같은 장면의 비슷한 사진이 양쪽에 섞이지 않는다.
+    # [수정 2026-12-12] 이유: 공식 트랙 장면과 어려운 맵 장면(번호가 더 큼)을 섞으면 '뒤쪽 20%'가 전부 어려운 장면이 된다
+    #   → 번호순 5개마다 하나씩 떼서 두 종류가 고루 들어가게 함
+    val = set() if '--all' in sys.argv else set(seeds[4::5] or seeds[-1:])
+    # ↑ 검증용 장면: 5개마다 하나(20%). 장면 단위로 떼어야 같은 장면의 비슷한 사진이 양쪽에 섞이지 않는다.
     train_rows = [r for r in rows if r['scene'] not in val]
     # ↑ 학습용 사진.
     test_rows = [r for r in rows if r['scene'] in val] or train_rows
@@ -187,7 +256,17 @@ def main():
     # ↑ 난수를 고정해 다시 돌려도 같은 결과가 나오게 한다.
     model = Model().to(dev)
     # ↑ 그물을 만든다(몸통은 ImageNet으로 미리 배운 값).
-    train = loader(Shots(src, train_rows, '--clean' not in sys.argv), True)
+    opt_val = lambda name: next((a.split('=', 1)[1] for a in sys.argv if a.startswith(f'--{name}=')), None)
+    if opt_val('init'):                                      # --init=<pt>: 저장된 그물에서 이어서 학습
+        model.load_state_dict(torch.load(opt_val('init'), map_location=dev))
+        print(f'이어서 학습: {opt_val("init")}')
+    ds = Shots(src, train_rows, '--clean' not in sys.argv)
+    if opt_val('real'):                                      # --real=<목록>: 주최측 사진을 묶음의 약 15%로 섞음(신호등만 채점)
+        real = Real(opt_val('real'), Shots(src, train_rows[:1], False))
+        k = max(1, round(.15 / .85 * len(ds) / len(real)))
+        ds = ConcatDataset([ds] + [real] * k)
+        print(f'주최측 사진 {len(real)}장 × {k}번 섞음')
+    train = loader(ds, True)
     # ↑ 학습용: 변형을 입히고(--clean이면 끔) 순서를 섞는다.
     test = loader(Shots(src, test_rows, False), False)
     # ↑ 평가용: 변형 없이 밝기만 맞춘 사진.
@@ -230,9 +309,13 @@ def main():
             # ↑ 20에폭마다, 그리고 마지막에 아래를 실행한다.
             print(f'[{ep}/{epochs}] 손실 ' + ' '.join(f'{k} {v:.3f}' for k, v in total.items()), flush=True)
             # ↑ 항목별 손실.
-            print('   평가: ' + show(evaluate(model, test, dev)), flush=True)
+            m = evaluate(model, test, dev)
+            print('   평가: ' + show(m), flush=True)
             # ↑ 항목별 지표.
             torch.save(model.state_dict(), dst)
+            if pass98(m) and not os.path.exists(dst[:-3] + '_pass98.pt'):   # 98% 기준을 처음 통과한 그물을 따로 백업
+                torch.save(model.state_dict(), dst[:-3] + '_pass98.pt')
+                print(f'   [98% 기준 통과] 백업 {dst[:-3]}_pass98.pt', flush=True)
             # ↑ 그물의 값을 파일로 저장한다.
 
 

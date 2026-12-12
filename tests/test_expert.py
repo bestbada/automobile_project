@@ -60,18 +60,18 @@ def test_lane_choice():
     tr = clean(2, stops=False)
     s = straight(tr)
     to_right = lambda lane=0: expert(on_track(tr, s, lane), tr, None).path_y[-1]
-    assert abs(to_right(1)) < 0.1 and to_right() < -0.6  # 바깥 유지 / 안쪽에서 바깥으로
-    tr.obstacles = [place(tr, s + 3.2, 1, BOX)]
-    assert to_right(1) > 0.6 and abs(to_right()) < 0.1   # 바깥이 막히면 안쪽으로, 이미 안쪽이면 유지
-    tr.obstacles = [place(tr, s - 1.2, 1, BOX)]
-    assert to_right() < -0.6                             # 다 지나쳤으면 복귀
-    tr.obstacles = [place(tr, s, 1, BOX)]
-    assert abs(to_right()) < 0.2                         # 나란히 있으면 복귀 안 함
+    assert abs(to_right()) < 0.1 and to_right(1) > 0.6   # 안쪽 유지 / 바깥에서 안쪽으로
+    tr.obstacles = [place(tr, s + 3.2, 0, BOX)]
+    assert to_right() < -0.6 and abs(to_right(1)) < 0.1  # 안쪽이 막히면 바깥으로, 이미 바깥이면 유지
+    tr.obstacles = [place(tr, s - 1.2, 0, BOX)]
+    assert to_right(1) > 0.6                             # 다 지나쳤으면 복귀
+    tr.obstacles = [place(tr, s, 0, BOX)]
+    assert abs(to_right(1)) < 0.2                        # 나란히 있으면 복귀 안 함
 
 
 def test_returns_to_center():
     tr = clean(2, stops=False)
-    st = on_track(tr, straight(tr), 1)
+    st = on_track(tr, straight(tr), 0)                    # 우선 차로(안쪽)
     n = tr.nor[int(straight(tr) / tr.ds)]
     st.x, st.y = st.x - 0.10 * n[0], st.y - 0.10 * n[1]   # 오른쪽으로 10cm 벗어남
     y = expert(st, tr, None).path_y

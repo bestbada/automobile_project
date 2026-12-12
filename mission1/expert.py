@@ -1,4 +1,5 @@
-"""미션 1 정답 운전사: 바깥 차로 우선(실차 최소 회전 반지름 1.85m라 안쪽 차로의 급커브를 못 돎), 장애물 회피, 빨간불 정지, 커브 감속.
+"""미션 1 정답 운전사: 안쪽 차로 우선(한 바퀴가 짧아 2D에서 평균 2.2초 빠름. 실차 최소 회전 반지름 1.85m보다 급한 안쪽 커브는
+차체가 쓸고 가는 폭만큼 바깥으로 비켜 중앙 점선을 조금 밟고 돈다. 점선은 밟아도 됨), 장애물 회피, 빨간불 정지, 커브 감속.
 
 기억이 없다(같은 입력 → 같은 출력). 그래서 DAgger에서 어느 상태든 정답을 물어볼 수 있다.
 장애물·신호등은 센서로 보이는 것만 안다. 지도(차선)는 정확히 안다."""
@@ -65,11 +66,11 @@ def expert(state, track, nxt):
     psi = (state.yaw - h + np.pi) % (2 * np.pi) - np.pi
     slope = np.tan(np.clip(psi, -0.9, 0.9)) * (1 - track.curv[int(s0 / track.ds) % len(track.curv)] * d0)
 
-    # 차로 고르기: 아직 다 지나치지 않은 장애물이 막는 거리(안 막히면 무한대)가 먼 쪽, 같으면 바깥쪽
+    # 차로 고르기: 아직 다 지나치지 않은 장애물이 막는 거리(안 막히면 무한대)가 먼 쪽, 같으면 안쪽
     obs = [relative(track, s0, o.poly) for o in known_obstacles(state, track)]
     obs = [o for o in obs if o[1] > REAR - E['pass_gap']]
     block = [min((o[0] for o in obs if (o[2] + o[3] > 0) == (lane == 0)), default=np.inf) for lane in (0, 1)]
-    lane = 1 if block[1] >= block[0] else 0
+    lane = 0 if block[0] >= block[1] else 1
 
     # 목표 d까지 3차 곡선. 지금 위치·방향에서 출발하므로 매번 다시 계산해도 같은 길로 이어진다
     near = [o for o in obs if o[0] < FRONT + 1.0]
@@ -90,7 +91,10 @@ def expert(state, track, nxt):
 
     # 속도: 앞쪽 커브와 차로 변경의 곡률에 맞춰 미리 감속
     k = track.curv[((s0 + A) / track.ds).astype(int) % len(track.curv)]
-    k = np.abs(k / (1 - k * d)) + np.where(A < length, abs(6 * gap / length**2) / 2, 0.0)
+    # 차로 변경 곡률: 커브 바깥쪽으로 바꿀 때(gap과 커브 방향 부호가 같음)는 온전히, 아니면 절반 반영.
+    # 절반만 쓰면 안쪽 우선에서 커브 중 바깥 차로로 피할 때 조향이 최대에 걸려 밀려났다(2D 맵 100개 중 3개)
+    w = np.where(k * gap > 0, 1.0, 0.5)
+    k = np.abs(k / (1 - k * d)) + np.where(A < length, abs(6 * gap / length**2) * w, 0.0)
     v = np.sqrt(E['a_lat'] / np.maximum(k, 1e-3))
     see = A <= PATH_X[-1]
     v = float(np.clip(np.sqrt(v[see]**2 + 2 * E['a_dec'] * A[see]).min(), E['v_min'], SPEC['v_max']))

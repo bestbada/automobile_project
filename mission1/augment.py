@@ -21,7 +21,7 @@ from mission1.fake_perception import P
 # ↑ 센서 설정표(초음파 방향·최대 거리 등).
 from mission1.labels import W, H, brighten, label, pixel
 # ↑ 사진 크기, 밝게 만들기, 정답 계산, '3D 위치 → 사진 속 위치' 계산 함수.
-from mission1.scene import LAMP, lamp_y
+from mission1.scene import LAMP, cached_track, lamp_y
 # ↑ 신호등 불 색과 불의 좌우 위치.
 
 sys.path.insert(0, os.path.join(ROOT, 'src/simulation_pkg'))
@@ -35,12 +35,14 @@ US_PERIOD = 0.06
 # ↑ 초음파 한 묶음을 재는 시간(초).
 US_GROUP = np.array([0, 1, 2, 0, 2, 1])
 # ↑ 센서마다 몇 번째 묶음인지. 순서는 앞·왼·오·뒤·뒤왼·뒤오 → (앞+뒤), (왼+뒤오), (오+뒤왼).
+# 주름은 바닥에만: 10m 앞 바닥이 찍히는 줄부터 아래쪽(벽·하늘에 그으면 금 간 벽처럼 보임). 위로 30줄은 서서히 약하게
+FLOOR_MASK = np.clip((np.arange(H)[:, None] - pixel(np.array([[10.0, 0, 0]]))[0][0, 1] + 30) / 30, 0, 1).astype(np.float32)
 
 
 # ■ 역할: 켜진 신호등 주변이 같은 색으로 번지는 효과를 더한다(대회장 사진에서 본 현상).
 def lamp_bloom(img, scene, pose, rng):
     # ↑ img=사진, scene=장면 표, pose=차 위치, rng=난수 생성기.
-    if label(scene, pose).light_state == 0:
+    if label(scene, pose, cached_track(scene)).light_state == 0:          # 트랙은 장면별로 한 번만 만든다
         # ↑ 정답이 '신호등 없음'이면 아래를 실행한다. 안 보이는 불의 색이 새어 나가면 AI가 엉뚱하게 배운다.
         return
         # ↑ 아무것도 하지 않고 끝낸다.
@@ -80,6 +82,38 @@ def lamp_bloom(img, scene, pose, rng):
     # ↑ 그 빛에 신호등 색을 곱해 사진에 더한다([::-1]은 사진의 색 순서인 파·초·빨에 맞춰 뒤집기).
 
 
+# ■ 역할: 주최측 대회장 사진에서 본 모습을 흉내 낸다(2026-12-12 사용자 결정).
+#   1) 조명 아래 검붉은 도로: 실제 사진 도로의 빨강/파랑 비는 0.75~1.41(시뮬은 1.00~1.06) → 어두운 곳일수록 붉게
+#   2) 들뜬 바닥 천 주름: 굽은 줄을 볼록하게 새긴 밝음·그늘 무늬를 곱한다(밝기 ±6~30%, 30%는 크게 접힌 주름 추가)
+#   3) 매끈한 면에 비친 조명: 길쭉하고 흐린 밝은 얼룩
+def venue_look(img, rng):
+    h, w = img.shape[:2]
+    if rng.random() < .5:                                    # 1) 검붉은 색조
+        k = rng.uniform(.1, .35)
+        dark = np.clip(1 - img.mean(2, keepdims=True) / 200, 0, 1)
+        img *= 1 + dark * np.array([-k / 2, -k / 4, k], np.float32)          # BGR
+    if rng.random() < .7:                                    # 2) 주름
+        c = np.zeros((h // 4, w // 4), np.float32)
+        for _ in range(rng.integers(2, 9)):
+            p = rng.uniform([0, 0], [w // 4, h // 4], (rng.integers(3, 6), 2)).astype(np.int32)
+            cv2.polylines(c, [p], False, 1.0, int(rng.integers(1, 4)))
+        if rng.random() < .3:                                # 크게 접혀 들뜬 굵은 주름 하나(실제 사진에 있음)
+            p = rng.uniform([0, 0], [w // 4, h // 4], (3, 2)).astype(np.int32)
+            cv2.polylines(c, [p], False, 2.5, int(rng.integers(5, 10)))
+        c = cv2.GaussianBlur(c, (0, 0), rng.uniform(1.5, 4))
+        a = rng.uniform(0, 2 * np.pi)                        # 빛이 오는 방향: 그쪽 면은 밝고 반대쪽은 그늘
+        e = np.cos(a) * cv2.Sobel(c, cv2.CV_32F, 1, 0) + np.sin(a) * cv2.Sobel(c, cv2.CV_32F, 0, 1)
+        e = cv2.resize(e / (np.abs(e).max() + 1e-6), (w, h))
+        img *= (1 + rng.uniform(.06, .30) * e * FLOOR_MASK)[..., None]       # 2026-12-12 사용자: 더 세게(원래 .04~.18)
+    if rng.random() < .4:                                    # 3) 반사광
+        s = np.zeros((h, w), np.float32)
+        for _ in range(rng.integers(1, 4)):
+            cv2.ellipse(s, (int(rng.uniform(0, w)), int(rng.uniform(h * .3, h))),
+                        (int(rng.uniform(20, 120)), int(rng.uniform(4, 25))), rng.uniform(-40, 40), 0, 360, 1.0, -1)
+        s = cv2.GaussianBlur(s, (0, 0), rng.uniform(6, 20))
+        img += (rng.uniform(20, 90) * s)[..., None] * np.array([.95, 1.0, 1.0], np.float32)
+
+
 # ■ 역할: 원본 사진 한 장에 역광·밝기·색조·흐림·노이즈를 무작위 세기로 입혀 돌려준다.
 def augment_image(raw, scene, pose, rng):
     # ↑ raw=원본 사진, scene=장면 표(햇빛 방향 포함), pose=차 위치, rng=난수 생성기.
@@ -104,6 +138,8 @@ def augment_image(raw, scene, pose, rng):
     img *= np.array([1 + blue, 1 + rng.uniform(-.1, .1), 1 - blue * .4], np.float32)
     # ↑ 파랑·초록·빨강을 각각 조금씩 세게 또는 약하게 해서 색조를 바꾼다.
     # ↑ 신호등이 없어도 초록빛·붉은빛이 돌 수 있게 해서, 화면 색만 보고 신호를 맞히지 못하게 한다.
+    venue_look(img, rng)
+    # ↑ 대회장 사진에서 본 검붉은 도로·바닥 천 주름·반사광을 무작위로 입힌다.
     lamp_bloom(img, scene, pose, rng)
     # ↑ 켜진 신호등 주변에 빛 번짐을 더한다.
     hot = cv2.resize(np.maximum(img - 230, 0), (W // 8, H // 8), interpolation=cv2.INTER_AREA)

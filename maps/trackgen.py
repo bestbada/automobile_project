@@ -1,6 +1,7 @@
 """맵 생성: 시드 하나 = 맵 하나(같은 시드는 항상 같은 맵).
   make_track(seed)          학습·검증용 맵 (무작위 트랙 70% + 공식 트랙 변형 30%)
   official_track('A'|'B')   평가용 공식 트랙 + 규정집 장애물 배치"""
+import copy
 import os
 from functools import lru_cache
 
@@ -32,12 +33,18 @@ def random_center(rng):
     n = rng.integers(c['vertices'][0], c['vertices'][1] + 1)
     th = (np.arange(n) + rng.uniform(-0.3, 0.3, n)) * 2 * np.pi / n
     v = rng.uniform(*c['radius'], n)[:, None] * np.c_[np.cos(th), np.sin(th)]
+    return round_corners(v, rng.uniform(*c['corner_r'], n))
+
+
+def round_corners(v, radii):
+    """꼭짓점 v(반시계 순서)의 모서리를 반지름 radii의 원호로 깎은 닫힌 길. 원호끼리 겹치면 Reject"""
+    n = len(v)
     e = np.roll(v, -1, 0) - v
     edge = np.hypot(*e.T)
     u = e / edge[:, None]
     ui = np.roll(u, 1, 0)                                   # 들어오는 방향
     turn = np.arctan2(ui[:, 0] * u[:, 1] - ui[:, 1] * u[:, 0], (ui * u).sum(1))
-    cut = rng.uniform(*c['corner_r'], n) * np.tan(np.abs(turn) / 2)   # 꼭짓점에서 원호 시작까지
+    cut = radii * np.tan(np.abs(turn) / 2)                  # 꼭짓점에서 원호 시작까지
     if np.any(cut + np.roll(cut, -1) > edge):
         raise Reject
     pts = []
@@ -49,6 +56,60 @@ def random_center(rng):
         a = np.linspace(0, abs(turn[i]), max(3, int(r * abs(turn[i]) / CFG['road']['ds'])))[:, None]
         pts.append(p0 + r * (np.sin(a) * ui[i] + (1 - np.cos(a)) * left))
     return np.vstack(pts)
+
+
+def grid_center(rng):
+    """어려운 맵: 바둑판 칸을 이어 붙인 덩어리의 테두리. 모서리가 모두 90도이고,
+    계단 모양 가장자리에서 왼쪽·오른쪽 꺾임이 번갈아 나와 S자가 연속으로 생긴다"""
+    g = CFG['random']['grid']
+    n = int(rng.integers(g['n'][0], g['n'][1] + 1))
+    occ = np.zeros((n + 2, n + 2), bool)                    # 테두리 한 칸은 늘 비워 둠
+    occ[n // 2 + 1, n // 2 + 1] = True
+    target = int(rng.integers(g['cells'][0], g['cells'][1] + 1))
+    while occ.sum() < target:
+        near = np.zeros_like(occ)
+        near[1:, :] |= occ[:-1, :]
+        near[:-1, :] |= occ[1:, :]
+        near[:, 1:] |= occ[:, :-1]
+        near[:, :-1] |= occ[:, 1:]
+        near &= ~occ
+        near[[0, -1], :] = near[:, [0, -1]] = False
+        cand = np.argwhere(near)
+        occ[tuple(cand[rng.integers(len(cand))])] = True
+    # 구멍 메우기: 바깥에서 닿지 않는 빈 칸은 채운다
+    out, stack = np.zeros_like(occ), [(0, 0)]
+    while stack:
+        i, j = stack.pop()
+        if 0 <= i < n + 2 and 0 <= j < n + 2 and not occ[i, j] and not out[i, j]:
+            out[i, j] = True
+            stack += [(i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)]
+    occ = ~out
+    # 대각선으로만 붙은 곳(테두리가 한 점에서 스침)은 버린다
+    a, b, c_, d = occ[:-1, :-1], occ[1:, 1:], occ[1:, :-1], occ[:-1, 1:]
+    if np.any((a & b & ~c_ & ~d) | (c_ & d & ~a & ~b)):
+        raise Reject
+    # 테두리를 반시계 방향 변으로 모아 한 줄로 잇는다(칸 (i, j) = x i~i+1, y j~j+1)
+    nxt = {}
+    for i, j in np.argwhere(occ):
+        if not occ[i, j - 1]:
+            nxt[(i, j)] = (i + 1, j)
+        if not occ[i + 1, j]:
+            nxt[(i + 1, j)] = (i + 1, j + 1)
+        if not occ[i, j + 1]:
+            nxt[(i + 1, j + 1)] = (i, j + 1)
+        if not occ[i - 1, j]:
+            nxt[(i, j + 1)] = (i, j)
+    start = min(nxt)
+    loop, p = [start], nxt[start]
+    while p != start:
+        loop.append(p)
+        p = nxt[p]
+    if len(loop) != len(nxt):                               # 테두리가 둘 이상(덩어리가 갈라짐)
+        raise Reject
+    q = np.array(loop, float)
+    turn = np.cross(q - np.roll(q, 1, 0), np.roll(q, -1, 0) - q) != 0
+    v = (q[turn] - n / 2 - 1) * rng.uniform(*g['cell'])
+    return round_corners(v, rng.uniform(*g['corner_r'], len(v)))
 
 
 @lru_cache
@@ -162,6 +223,11 @@ def random_obstacles(rng, tr):
             kind, shape = car_shape(rng)
             o = place(tr, rng.uniform(0, tr.length), rng.integers(2), shape,
                       rng.uniform(-1, 1) * c['lateral'], rng.uniform(-yaw, yaw), kind)
+            # 어려운 맵: 급커브 안(앞뒤 2m)의 장애물은 조향이 모자라 못 피한다 → 다시 뽑는다
+            if 'curv_max' in c:
+                i = (np.arange(-2.0, 2.0, tr.ds) + o.s) % tr.length / tr.ds
+                if np.abs(tr.curv[i.astype(int)]).max() > c['curv_max']:
+                    continue
             tr.obstacles.append(o)
             try:
                 check_obstacles(tr)
@@ -217,23 +283,40 @@ def official_track(layout):
     return tr
 
 
-def make_track(seed):
+def make_track(seed, hard=False, variant=None):
+    variant = 'hard' if hard else variant
+    if variant:
+        # 변형 맵(hard: 어려운 맵, redwait: 빨간불 대기 많은 맵): track.yaml의 그 묶음 값으로 잠깐 덮어써서 만든다
+        #   (같은 CFG 객체를 쓰는 다른 모듈도 그대로 보게)
+        saved = copy.deepcopy(CFG)
+        for k, v in CFG[variant].items():
+            CFG[k].update(v)
+        try:
+            tr = make_track(seed)
+            tr.name = f'{variant}_{seed}'
+            return tr
+        finally:
+            CFG.clear()
+            CFG.update(saved)
     rng = np.random.default_rng(seed)
     is_random = rng.random() < CFG['random']['ratio']
     need_s = rng.random() < CFG['random']['s_curve_ratio']
     use_layout = rng.random() < CFG['official']['layout_ratio']
     extra = [str(rng.choice(['red', 'green', 'plain']))] if rng.random() < CFG['stop']['extra_ratio'] else []
+    # 바둑판 모양(90도 꺾임 + 연속 S자). 설정에 grid_ratio가 있을 때만 난수를 뽑아 기본 맵의 난수 순서는 그대로
+    use_grid = CFG['random'].get('grid_ratio', 0) > 0 and rng.random() < CFG['random']['grid_ratio']
     for _ in range(TRIES):
         try:
             if is_random:
-                tr, _ = build(f'random_{seed}', random_center(rng))
+                tr, _ = build(f'random_{seed}', grid_center(rng) if use_grid else random_center(rng))
                 if not CFG['random']['length'][0] <= tr.length <= CFG['random']['length'][1]:
                     continue
                 if need_s and tr.curv.min() > -0.15:
                     continue
                 check_shape(tr)
                 tr.end_s = tr.length
-                add_stops(rng, tr, ['red', 'green', 'plain'] + extra)
+                add_stops(rng, tr, (['red', 'green', 'plain'] + extra) * CFG['random'].get('stop_sets', 1)
+                          + ['red'] * CFG['random'].get('extra_red', 0))
                 random_obstacles(rng, tr)
             else:
                 tr, at = build_official(f'variant_{seed}', warp_official(rng), rng)

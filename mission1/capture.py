@@ -1,5 +1,5 @@
 """인지부 학습 사진 촬영: Gazebo에서 차를 순간이동시키며 카메라·라이다·초음파를 저장한다(주행하지 않으므로 슬립과 무관).
-사용(저장소 루트, ROS 환경): timeout 600 python3 -m mission1.capture <저장 폴더> [장면 수=10] [장면당 장수=10] [첫 시드=0] [월드=track_real_noon]
+사용(저장소 루트, ROS 환경): timeout 600 python3 -m mission1.capture <저장 폴더> [장면 수=10] [장면당 장수=10] [첫 시드=0] [월드=track_real_noon] [--hard]
 저장: img/*.png(밝기 보정 전 원본), samples.jsonl(한 줄 = 사진 한 장), scenes.jsonl(장면). 정답은 labels.py가 나중에 계산"""
 import json
 # ↑ 촬영 기록을 JSON(글자로 된 표) 형식으로 저장하는 데 쓴다.
@@ -43,6 +43,7 @@ from common.interfaces import VehicleState
 # ↑ 차 상태(x, y, 방향각)를 담는 양식.
 from mission1.judge import clearance
 # ↑ 차와 장애물 사이 거리를 재는 함수. 겹치면 0이 나온다.
+from mission1.hard_scene import LOBBY_INSIDE, floor_sdf, in_box, make_hard_scene
 from mission1.scene import make_scene, scene_sdf, scene_track
 # ↑ 장면 만들기, 장면을 Gazebo 설명서(SDF)로 바꾸기, 장면에서 지도 만들기 함수.
 
@@ -285,7 +286,8 @@ def start_gazebo(world, log):
 #   장면을 지운다. 끝나거나 오류가 나면 Gazebo를 반드시 끈다.
 def main():
     # ↑ 명령줄에서 실행되는 시작점이다.
-    a = sys.argv[1:]
+    hard = '--hard' in sys.argv                                              # 어려운 맵 장면(90도 꺾임·연속 S자 바닥 그림)
+    a = [x for x in sys.argv[1:] if x != '--hard']
     # ↑ 프로그램 이름을 뺀 명령줄 인자 목록을 a에 담는다.
     out, n_scene, n_shot, seed0 = a[0], *(int(a[i]) if len(a) > i else v for i, v in ((1, 10), (2, 10), (3, 0)))
     # ↑ 저장 폴더는 첫 인자. 장면 수·장면당 장수·첫 시드는 인자가 있으면 정수로, 없으면 기본값(10, 10, 0).
@@ -312,6 +314,11 @@ def main():
         # ↑ ROS 통신을 시작한다.
         node = Capture()
         # ↑ 촬영 담당 노드를 만든다.
+        for name in LOBBY_INSIDE if hard else []:                            # 바닥 그림 위 로비 가구: 정답에 없으니 지운다
+            try:
+                node.call(node.delete, DeleteEntity.Request(name=name), f'{name} 삭제')
+            except RuntimeError:                                             # 월드마다 가구가 달라 없는 것은 건너뜀
+                pass
         node.add('ego_vehicle', us_no_floor(open(os.path.join(PKG, 'models/cle53/model.sdf')).read()))
         # ↑ 우리 차 모델 파일(model.sdf)을 읽어 Gazebo에 'ego_vehicle'이라는 이름으로 만든다.
         fs, fm = (open(os.path.join(out, n), 'w', buffering=1) for n in ('scenes.jsonl', 'samples.jsonl'))
@@ -320,7 +327,9 @@ def main():
         # ↑ 시작 시각(경과 시간 출력용).
         for seed in range(seed0, seed0 + n_scene):
             # ↑ 첫 시드부터 장면 수만큼 시드를 하나씩 꺼낸다(시드 1개 = 장면 1개).
-            scene, rng = make_scene(seed), np.random.default_rng([seed, 11])
+            scene, rng = (make_hard_scene if hard else make_scene)(seed), np.random.default_rng([seed, 11])
+            if hard:                                                         # 어려운 맵 바닥 그림을 공식 바닥 위에 깐다
+                node.add(f'floor_{seed}', floor_sdf(scene, out))
             # ↑ 장면을 만들고, 촬영용 난수 생성기를 만든다. 11은 장면용 7과 구분하려고 붙인 값으로 보이며 임의로 정한 값이다.
             node.add(f'scene_{seed}', scene_sdf(scene, f'scene_{seed}'))
             # ↑ 장면(장애물·신호등·흰 선)을 SDF 설명서로 바꿔 Gazebo에 올린다.
@@ -336,7 +345,10 @@ def main():
                     # ↑ Gazebo 프로세스가 끝났는지 확인한다(poll()이 None이 아니면 이미 꺼진 것).
                     raise RuntimeError('Gazebo가 꺼짐: gazebo.log 확인')
                     # ↑ Gazebo가 꺼졌다는 오류를 내고 중단한다. 원인은 gazebo.log에서 본다.
-                img, pose, scan, us = node.shoot(sample_pose(rng, tr))
+                st = sample_pose(rng, tr)
+                while hard and not in_box(st):                               # 어려운 장면은 바닥 그림 가운데에서만 찍는다
+                    st = sample_pose(rng, tr)
+                img, pose, scan, us = node.shoot(st)
                 # ↑ 촬영 위치를 뽑아 순간이동하고 사진·실제 위치·라이다·초음파 값을 받는다.
                 name = f'img/{seed:05d}_{k:03d}.png'
                 # ↑ 사진 파일 이름: img/시드 5자리_번호 3자리.png.
@@ -345,6 +357,8 @@ def main():
                 fm.write(json.dumps(dict(img=name, scene=seed, pose=pose, scan=scan, us=us)) + '\n')
                 # ↑ 사진 이름, 장면 시드, 위치, 라이다, 초음파 값을 JSON 한 줄로 samples.jsonl에 기록한다.
             node.call(node.delete, DeleteEntity.Request(name=f'scene_{seed}'), '장면 삭제')
+            if hard:
+                node.call(node.delete, DeleteEntity.Request(name=f'floor_{seed}'), '바닥 삭제')
             # ↑ 다음 장면을 위해 이번 장면의 물체를 Gazebo에서 지운다.
             print(f'장면 {seed} 완료, {time.time() - t0:.0f}초', flush=True)
             # ↑ 진행 상황(장면 번호와 경과 초)을 바로(flush) 화면에 출력한다.

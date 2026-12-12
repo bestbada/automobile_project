@@ -101,12 +101,26 @@ def make_scene(seed):
     # ↑ 시드·정지선 목록·장애물 목록을 묶어 장면으로 돌려준다.
 
 
+# ■ 역할: 장면 번호별 트랙을 한 번만 만들어 두고 다시 쓴다(학습 때 사진마다 새로 만들면 한 장에 1초씩 걸렸다, 2026-12-12).
+TRACKS = {}
+
+
+def cached_track(scene):
+    if scene['seed'] not in TRACKS:
+        TRACKS[scene['seed']] = scene_track(scene)
+    return TRACKS[scene['seed']]
+
+
 # ■ 역할: make_scene이 만든 장면 표를 다시 '트랙 지도' 객체로 되살린다.
 #   정답 계산(labels.py)과 사진 위치 뽑기(capture.py)가 이 지도를 쓴다.
 def scene_track(scene):
     # ↑ 장면 표 하나를 받는다.
     """장면 dict → Track"""
-    tr, _ = build_official(f"scene_{scene['seed']}", official_center(), np.random.default_rng(0))
+    if 'hard' in scene:                                                      # 어려운 맵 장면(mission1/hard_scene.py)
+        from mission1.hard_scene import hard_track
+        tr = hard_track(scene)
+    else:
+        tr, _ = build_official(f"scene_{scene['seed']}", official_center(), np.random.default_rng(0))
     # ↑ 장면을 만들 때와 같은 공식 트랙 지도를 다시 만든다. 난수 0은 정지선 세부값에만 쓰이고 아래서 덮어쓴다.
     # ↑ _는 쓰지 않는 반환값(at 함수)이다.
     tr.stops = [StopLine(t['s'], 'plain' if t['state'] == 'none' else 'light', t['zone_len'], t['crosswalk_len'])
