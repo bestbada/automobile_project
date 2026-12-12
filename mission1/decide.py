@@ -28,6 +28,9 @@ V_MAX = CFG['vehicle']['v_max']
 BETA = [1.0, 0.5, 0.25, 0.0]          # 회차별 정답 운전사가 직접 운전하는 비율(그 뒤 회차는 0)
 EVAL_SEEDS = range(9000, 9100)
 HARD = False                          # --hard: 어려운 맵. main에서 Pool을 만들기 전에 정해 작업 프로세스가 물려받는다
+YAWKICK = os.environ.get('YAWKICK') == '1'
+# ↑ [추가 2026-12-13 사용자: 확 꺾기 단계 99% 뒤 멈추지 말고 변수를 더 줘서 개선] 차체 방향 틀기: 학습 주행(확 꺾기 켠 맵)에서
+#   평균 10초(판단 0.1초 × 100번)에 한 번 차체 방향을 3~8° 순간적으로 돌린다(바퀴 미끄러짐·턱에 걸림 흉내). 기본 꺼짐(환경 변수 YAWKICK=1로 켬)
 KICK = True                           # --nokick: 학습 주행에서 확 꺾기를 끈다(천천히 밀기는 그대로). 튼튼함 평가는 늘 켬
 
 
@@ -129,6 +132,9 @@ def rollout(args):
             kick *= 0.7
             act = DecisionOutput(act.path_y + (off - trim + kick) * np.minimum(PATH_X, 1.0), act.v_target, act.mode)
         obs, _, done, trunc, _ = env.step(act)
+        if YAWKICK and shake == 2 and rng.random() < 1 / 100:
+            env.vehicle.pose[2] += rng.choice([-1, 1]) * np.radians(rng.uniform(3, 8))
+            # ↑ 차체 방향 틀기(YAWKICK). 이번 걸음의 관측은 틀기 전 것이라, 다음 판단 때 틀어진 격자를 처음 본다(센서 한 박자 늦음)
     return pack(grids), np.array(vecs), np.array(ys), env.judge.result
 
 

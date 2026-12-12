@@ -42,3 +42,29 @@ def test_load_round_mmap(tmp_path):
     for _ in range(2):                                           # 두 번째는 이미 만든 .npy를 연다
         got = d.load_round(str(tmp_path), 0)
         assert all(isinstance(g, np.memmap) and np.array_equal(g, arrs[k]) for g, k in zip(got, d.ROUND_KEYS))
+
+
+def test_yawkick_flag(monkeypatch):
+    # YAWKICK=1이면 차체 방향을 순간적으로 돌리고, 꺼져 있으면 같은 시드 주행이 원래와 똑같다
+    import mission1.decide as d
+    import mission1.env as e
+    jumps = []
+    orig = e.Mission1Env.step
+    def step(self, act):
+        y0 = self.vehicle.pose[2]
+        out = orig(self, act)
+        jumps.append(abs(self.vehicle.pose[2] - y0))
+        return out
+    monkeypatch.setattr(e.Mission1Env, 'step', step)
+    monkeypatch.setattr(d, 'YAWKICK', False)
+    a = d.rollout((9000, 1.0, None, 2))
+    monkeypatch.setattr(d, 'YAWKICK', True)
+    jumps.clear()
+    b = d.rollout((9000, 1.0, None, 2))
+    assert len(a[2]) and a[3] in ('finish', 'too_close', 'off_road', 'red_run', 'timeout')
+    assert len(b[2])                                     # 틀기를 켜도 주행은 돈다
+    import numpy as np
+    assert len(a[2]) != len(b[2]) or not np.allclose(a[2], b[2])   # 켜면 주행이 달라진다(틀기가 실제로 일어남)
+    monkeypatch.setattr(d, 'YAWKICK', False)
+    c = d.rollout((9000, 1.0, None, 2))
+    assert len(a[2]) == len(c[2]) and np.allclose(a[2], c[2])      # 끄면 그대로(난수 순서도 안 바뀜)
