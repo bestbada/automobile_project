@@ -360,9 +360,17 @@ def main():
                     # ↑ Gazebo 프로세스가 끝났는지 확인한다(poll()이 None이 아니면 이미 꺼진 것).
                     raise RuntimeError('Gazebo가 꺼짐: gazebo.log 확인')
                     # ↑ Gazebo가 꺼졌다는 오류를 내고 중단한다. 원인은 gazebo.log에서 본다.
-                st = sample_pose(rng, tr, FOCUS)
-                while hard and not in_box(st):                               # 어려운 장면은 바닥 그림 가운데에서만 찍는다
-                    st = sample_pose(rng, tr, FOCUS)
+                st, focus = sample_pose(rng, tr, FOCUS), FOCUS
+                for tries in range(1000):                                    # 어려운 장면은 바닥 그림 가운데에서만 찍는다
+                    if not hard or in_box(st):
+                        break
+                    if tries == 300:
+                        focus = None
+                    # ↑ [수정 2026-12-12 밤] 급커브(--focus=curve)가 모두 바닥 그림 밖인 맵에서 끝없이 다시 뽑아 촬영이 멈췄다(장면 3058).
+                    #   300번 안에 못 찾으면 위치 조건 없이 뽑는다
+                    st = sample_pose(rng, tr, focus)
+                else:
+                    raise RuntimeError(f'장면 {seed}: 바닥 그림 안에서 찍을 위치를 못 찾음')
                 img, pose, scan, us = node.shoot(st)
                 # ↑ 촬영 위치를 뽑아 순간이동하고 사진·실제 위치·라이다·초음파 값을 받는다.
                 name = f'img/{seed:05d}_{k:03d}.png'
