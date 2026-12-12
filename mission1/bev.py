@@ -9,6 +9,8 @@
 import cv2
 import numpy as np
 
+from common.config import CFG
+
 BEV_X, BEV_Y, BEV_CELL = (-1.0, 3.5), (-2.5, 2.5), 0.025
 BEV_SHAPE = (round((BEV_X[1] - BEV_X[0]) / BEV_CELL), round((BEV_Y[1] - BEV_Y[0]) / BEV_CELL))
 # ↑ 180 × 200칸. [앞뒤 줄 번호, 좌우 칸 번호], 줄 0 = 차 뒤 1m, 칸 0 = 오른쪽 2.5m
@@ -58,3 +60,33 @@ def unpack(flat, n, i, off=None):
     for k, m in zip(CHANNELS, n[i]):
         out[k], a = flat[a:a + m], a + m
     return out
+
+
+# ■ 역할: 장애물 점(차 기준 m) 중 격자에 칠할 점만 남긴다. 인지 정답(labels.bev_label)과 판단부 2D 가짜 인지(fake_perception)가 같이 쓴다.
+#   점은 가장 가까운 물체 테두리에 붙인 뒤, 물체 단위로 뺀다:
+#   1) 점 1개만 닿은 물체 [2026-12-13 사용자: 잡음 수준이고 멀어서 필요 없다]
+#   2) 작은 물체(지름 25cm 이하: 사람 다리·가는 기둥)가 차체에서 SMALL_RANGE(2m)보다 멀면
+#      [2026-12-13 사용자: 작은 물체 정답은 차 기준 범위를 짧게. e60 그물이 2m 넘게 떨어진 작은 물체를 21% 놓침, 2m 안은 3.5%]
+SMALL_R, SMALL_RANGE = 0.125, 2.0
+_V = CFG['vehicle']
+
+
+def filter_hits(pts, polys):
+    pts = np.asarray(pts, float).reshape(-1, 2)
+    if not len(pts) or not len(polys):
+        return pts
+    def edge_dist(poly):
+        a, e = poly, np.roll(poly, -1, 0) - poly
+        u = np.clip(((pts[:, None] - a) * e).sum(-1) / np.maximum((e * e).sum(-1), 1e-12), 0, 1)
+        return np.hypot(*(pts[:, None] - a - u[..., None] * e).transpose(2, 0, 1)).min(1)
+    polys = [np.asarray(q, float) for q in polys]
+    owner = np.argmin(np.stack([edge_dist(q) for q in polys]), 0)
+    ins = ((pts >= [BEV_X[0], BEV_Y[0]]) & (pts < [BEV_X[1], BEV_Y[1]])).all(1)
+    keep = np.bincount(owner[ins], minlength=len(polys)) >= 2
+    for k, q in enumerate(polys):
+        c = q.mean(0); r = np.linalg.norm(q - c, axis=1).max()
+        if r <= SMALL_R:
+            # 차체(뒤 rear ~ 앞 front, 폭 width) 테두리에서 물체 가장자리까지 거리
+            dx = max(c[0] - _V['front'], _V['rear'] - c[0], 0.0); dy = max(abs(c[1]) - _V['width'] / 2, 0.0)
+            keep[k] &= np.hypot(dx, dy) - r <= SMALL_RANGE
+    return pts[keep[owner]]

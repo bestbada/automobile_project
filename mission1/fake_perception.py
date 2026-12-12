@@ -5,7 +5,7 @@ import numpy as np
 
 from common.interfaces import CELL, GRID_SHAPE, GRID_X, GRID_Y, LANE_X, NONE, PerceptionOutput
 from common.config import CFG, load
-from mission1.bev import BEV_X, BEV_Y, cells
+from mission1.bev import BEV_X, BEV_Y, cells, filter_hits
 
 P = load('mission1/sim2d.yaml')['perception']
 FRONT = CFG['vehicle']['front']
@@ -145,7 +145,8 @@ class FakePerception:
                 use[j], ang[j] = True, h
         sd = np.where(SENSOR == 0, P['lidar']['noise'], np.where(np.abs(SENSOR) == 1, P['camera_noise'], P['ultrasonic_noise']))
         d = dist + self.k * self.rng.normal(size=len(dist)) * sd
-        return (ORG + d[:, None] * np.c_[np.cos(ang), np.sin(ang)])[use]
+        return filter_hits((ORG + d[:, None] * np.c_[np.cos(ang), np.sin(ang)])[use], polys)
+        # ↑ [추가 2026-12-13 사용자] 인지 정답과 같은 규칙: 점 1개만 닿은 물체, 차체에서 2m 넘게 떨어진 작은 물체는 뺀다(bev.filter_hits)
 
     def occupancy(self, state, t):
         pts = state.to_world(self.obstacle_points(state))
