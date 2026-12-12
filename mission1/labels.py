@@ -199,7 +199,7 @@ def label(scene, pose, track=None):
             # ↑ 다음 정지선으로 넘어간다.
         c, s = np.cos(t['yaw']), np.sin(t['yaw'])
         # ↑ 신호등 방향의 코사인·사인 값(회전 계산용).
-        y = lamp_y(t['state'], t['flip'])
+        y = lamp_y(t['state'], t)
         # ↑ 켜져 있는 등의 신호등 중심 기준 좌우 위치(m).
         lx, ly = t['x'] - .051 * c - y * s, t['y'] - .051 * s + y * c
         # ↑ 켜진 등의 월드 좌표: 신호등 중심에서 앞쪽 5.1cm, 옆으로 y만큼 떨어진 곳을 신호등 방향에 맞춰 돌려 더한다.

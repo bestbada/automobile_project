@@ -55,7 +55,7 @@ def lamp_bloom(img, scene, pose, rng):
             # ↑ 신호등이 없거나 등이 우리 쪽을 보지 않으면 아래를 실행한다.
             continue
             # ↑ 건너뛴다.
-        y = lamp_y(t['state'], t['flip'])
+        y = lamp_y(t['state'], t)
         # ↑ 켜진 불이 신호등 가운데에서 좌우로 얼마나 떨어졌는지(m).
         xy = st.to_body([[t['x'] - y * np.sin(t['yaw']), t['y'] + y * np.cos(t['yaw'])]])[0]
         # ↑ 불의 위치를 차 기준(앞으로 몇 m, 왼쪽으로 몇 m)으로 바꾼다.

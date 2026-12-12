@@ -95,7 +95,8 @@ def make_scene(seed):
         # ↑ 정지선에서 back만큼 더 진행한 중앙선 위 지점의 월드 좌표 p와 도로 방향 h(라디안)를 구한다. 0.0은 좌우 치우침 없음.
         stops.append(dict(s=float(st.s), painted=i < n_paint, state=state, zone_len=st.zone_len,
         # ↑ 정지선 하나의 정보를 목록에 추가한다: 위치 s, 바닥에 그려져 있는지(painted), 신호 상태, 정차구역 길이.
-                          crosswalk_len=st.crosswalk_len, x=float(p[0]), y=float(p[1]), z=float(z), yaw=float(h), flip=flip))
+                          crosswalk_len=st.crosswalk_len, x=float(p[0]), y=float(p[1]), z=float(z), yaw=float(h), flip=flip,
+                          size=lamp_size(seed, i)))
                           # ↑ 횡단보도 길이, 신호등의 월드 위치 x·y, 높이 z, 방향 yaw, 좌우 뒤집힘을 이어서 담는다.
                           # ↑ float()는 JSON 저장이 되도록 일반 숫자로 바꾸는 것이다.
     obstacles = [dict(s=o.s, lane=o.lane, kind=o.kind, poly=o.poly.tolist(), height=float(rng.uniform(.30, .50)),
@@ -328,10 +329,11 @@ def _obstacle(k, o):
 
 # ■ 역할: 신호등 구조물 하나를 Gazebo 부품으로 만든다(기둥 2개, 가로대, 등 상자, 빨강·노랑·초록 등).
 #   장면의 신호 상태와 같은 색의 등만 밝게 켠다.
-def _gantry(k, t):
-    # ↑ k=신호등 번호(이름용), t=그 정지선의 신호등 정보 표.
+def _gantry(n, t):
+    # ↑ n=신호등 번호(이름용), t=그 정지선의 신호등 정보 표.
     """신호등: 기둥 2개 + 가로대 + 등 3개. 등은 다가오는 차 쪽(-x)을 본다"""
-    gray, z = (.78, .78, .80), t['z']
+    gray, z, k = (.78, .78, .80), t['z'], t.get('size', 1.0)
+    # ↑ k=신호등 크기 배율(등 상자·등·챙만 키움). 옛 장면에는 없어서 1.0
     # ↑ 기둥·가로대 색(밝은 회색)과 신호등 높이 z(m)를 꺼낸다.
     b = ''
     # ↑ 신호등 부품 XML을 이어 붙일 빈 글자를 준비한다.
@@ -341,37 +343,43 @@ def _gantry(k, t):
         # ↑ 가로·세로 6cm, 높이 z+0.25m의 기둥을 만든다. 중심 높이를 그 절반으로 해서 바닥에 서게 한다.
     b += _visual('bar', _box(.05, 2.3, .05), gray, f'0 0 {z + .23:.3f} 0 0 0')
     # ↑ 가로대: 폭 2.3m 막대(굵기 5cm)를 높이 z+0.23m에 얹어 두 기둥을 잇는다.
-    b += _visual('housing', _box(.1, .36, .12), (.05, .05, .05), f'0 0 {z:.3f} 0 0 0')
+    b += _visual('housing', _box(.1, .36 * k, .12 * k), (.05, .05, .05), f'0 0 {z:.3f} 0 0 0')
     # ↑ 등 3개가 들어가는 어두운 상자(두께 10cm, 폭 36cm, 높이 12cm)를 높이 z에 놓는다.
     for i, name in enumerate(('red', 'yellow', 'green')):
         # ↑ 빨강·노랑·초록 등을 차례로 만든다.
         on = name == t['state']
         # ↑ 이 등이 지금 켜져야 하는 색인지(장면의 신호 상태와 같은지) 참/거짓으로 정한다.
-        y = lamp_y(name, t['flip'])
-        # ↑ 이 등의 좌우 위치를 구한다(flip이면 좌우가 뒤집힘).
-        b += _visual(f'lamp_{name}', '<cylinder><radius>.04</radius><length>.005</length></cylinder>',
+        y = lamp_y(name, t)
+        # ↑ 이 등의 좌우 위치를 구한다(flip이면 좌우가 뒤집힘, 크기 배율 k 반영).
+        b += _visual(f'lamp_{name}', f'<cylinder><radius>{.04 * k:.4f}</radius><length>.005</length></cylinder>',
         # ↑ 등 도형: 반지름 4cm, 두께 5mm의 얇은 원판. 이름은 lamp_색이름.
                      np.array(LAMP[name]) * (1 if on else .15), f'-.051 {y} {z:.3f} 0 1.5708 0', glow=on)
                      # ↑ 켜진 등은 원래 색, 꺼진 등은 15% 밝기로 어둡게(0.15는 임의로 정한 값). 위치는 상자 앞면(-x쪽 5.1cm).
                      # ↑ 1.5708(90°) 회전으로 원판이 차를 향하게 하고, 켜진 등만 발광한다.
         # [수정 2026-12-10] 이유: 대회장 사진의 신호등은 등마다 검은 챙(햇빛 가리개)이 있는데 시뮬에는 없었다 → 챙을 추가함
-        b += _visual(f'hood_{name}', _box(.08, .10, .006), (.03, .03, .03), f'-.09 {y} {z + .052:.3f} 0 0 0')
+        b += _visual(f'hood_{name}', _box(.08, .10 * k, .006), (.03, .03, .03), f'-.09 {y} {z + .052 * k:.3f} 0 0 0')
         # ↑ 등 바로 위에 앞으로 8cm 튀어나온 얇고 검은 판(지붕)을 단다. 이름은 hood_색이름.
         for side in (-1, 1):
             # ↑ 등의 왼쪽(-1)과 오른쪽(+1)을 한 번씩 처리한다.
-            b += _visual(f'hood_{name}{side}', _box(.05, .004, .05), (.03, .03, .03), f'-.075 {y + side * .05:.3f} {z + .03:.3f} 0 0 0')
+            b += _visual(f'hood_{name}{side}', _box(.05, .004, .05 * k), (.03, .03, .03), f'-.075 {y + side * .05 * k:.3f} {z + .03 * k:.3f} 0 0 0')
             # ↑ 등 옆면 위쪽에도 검은 판을 세워, 지붕과 합쳐 챙 모양이 되게 한다.
-    return _link(f'light{k}', f"{t['x']:.4f} {t['y']:.4f} 0 0 0 {t['yaw']:.4f}", b)
+    return _link(f'light{n}', f"{t['x']:.4f} {t['y']:.4f} 0 0 0 {t['yaw']:.4f}", b)
     # ↑ 신호등의 월드 위치·방향에 위 부품들을 담은 링크를 돌려준다.
 
 
 # ■ 역할: 신호등 안에서 각 색 등의 좌우 위치(m)를 돌려준다. 정답 계산(labels.py)도 이 함수를 같이 쓴다.
-def lamp_y(name, flip):
-    # ↑ name=등 색 이름, flip=좌우 뒤집기 여부.
+def lamp_size(seed, i):
+    """신호등 크기 배율 1.0~2.15. 주최측 사진 역산(2026-12-13): 실물 등 간격 약 0.235m = 시뮬(0.11m)의 약 2.14배.
+    따로 뽑는 난수라 같은 시드의 다른 장면 값(장애물·신호 상태 등)은 바뀌지 않는다"""
+    return float(np.random.default_rng([seed, 31, i]).uniform(1.0, 2.15))
+
+
+def lamp_y(name, t):
+    # ↑ name=등 색 이름, t=신호등 정보 표(flip=좌우 뒤집기, size=크기 배율).
     """등의 좌우 위치(차에서 볼 때 왼쪽 +). flip=False면 왼쪽부터 빨·노·초"""
-    y = {'red': .11, 'yellow': 0.0, 'green': -.11}[name]
+    y = {'red': .11, 'yellow': 0.0, 'green': -.11}[name] * t.get('size', 1.0)
     # ↑ 색 이름으로 기본 좌우 위치(m)를 찾는다: 빨강 +0.11(왼쪽), 노랑 0, 초록 -0.11(오른쪽). 이름→값 표(dict)에서 찾는다.
-    return -y if flip else y
+    return -y if t['flip'] else y
     # ↑ flip이 True면 부호를 바꿔 좌우를 뒤집어 돌려주고, 아니면 그대로 돌려준다.
 
 

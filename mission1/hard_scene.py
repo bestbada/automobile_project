@@ -10,6 +10,7 @@ import numpy as np
 
 from maps.track import Track
 from maps.trackgen import CFG as TRACK_CFG, make_track
+from mission1.scene import lamp_size
 
 FLOOR = 20.0           # 바닥 그림 한 변(m). 원점 중심
 PPM = 160              # 1m당 픽셀(실제 그림은 230. 카메라가 보는 1~4m 거리에서는 160이면 충분하고 그리는 시간이 절반)
@@ -66,13 +67,14 @@ def make_hard_scene(seed):
         raise RuntimeError(f'시드 {seed}: 정지선·장애물이 함께 있는 구간이 없음')
     tr = shifted(tr0, shift)
     stops = []
-    for st in tr0.stops:
+    for i, st in enumerate(tr0.stops):
         p, h = tr.xy(st.s + rng.uniform(1.2, 2.0), 0.0)
         if np.abs(p).max() > KEEP:
             continue
         state = str(rng.choice(['red', 'green', 'yellow', 'none'], p=[.3, .3, .1, .3]))
         stops.append(dict(s=float(st.s), painted=False, state=state, zone_len=st.zone_len, crosswalk_len=st.crosswalk_len,
-                          x=float(p[0]), y=float(p[1]), z=float(rng.uniform(.70, 1.05)), yaw=float(h), flip=bool(rng.random() < .5)))
+                          x=float(p[0]), y=float(p[1]), z=float(rng.uniform(.70, 1.05)), yaw=float(h), flip=bool(rng.random() < .5),
+                          size=lamp_size(seed, i)))
     obstacles = [dict(s=o.s, lane=o.lane, kind=o.kind, poly=(o.poly - shift).tolist(), height=float(rng.uniform(.30, .50)),
                       color=rng.uniform(.03, .9, 3).tolist(), mesh=bool(rng.random() < .3))
                  for o in tr0.obstacles if np.abs(o.poly - shift).max() < KEEP]

@@ -108,7 +108,7 @@ def plan_image(raw, scene, pose, rng, lab):
         for t in scene['stops']:
             if t['state'] == 'none' or np.cos(st.yaw - t['yaw']) < 0.5:
                 continue
-            y = lamp_y(t['state'], t['flip'])
+            y = lamp_y(t['state'], t)
             xy = st.to_body([[t['x'] - y * np.sin(t['yaw']), t['y'] + y * np.cos(t['yaw'])]])[0]
             uv, ok = pixel(np.r_[xy, t['z']][None])
             if ok[0]:
