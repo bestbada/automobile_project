@@ -60,6 +60,10 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest tests -q     # 57개 통과�
 - 판단부: `mission1/explain_decide.py`. 평가 맵 100개를 원래 격자 / 차선 밖 칸 지운 격자로 다시 달리기 + 입력 묶음 지우기
   (큰 묶음 + '(현실)' 지우기: 선 한 줄, 2.7m 넘는 먼 차선, 신호만). 결과 `~/cle53_data/explain/decide/`.
   지우기만 다시 하려면 `--reuse`(저장한 `runs.json`·`states.npz` 사용). 비교 그물: 물체 전 98%, 지금 60%(회차 25, `model_hard_r25_60of100_clutter0.25.pt`), 무너진 2%.
+- 차선 밖 칸 거르개 `mission1/lane_filter.py`(인지 차선 기준, 정답 지도 안 씀): 여유 15cm, 간격 확인 15cm(선 방향 직각), 기억 확인 35cm.
+  15cm 두 값은 인지 학습3 끝나면 실제 인지 차선 흔들림 보고 다시 정함(사용자). 2D 시험 `mission1/check_filter.py` → `~/cle53_data/explain/filter/`.
+  **거르개가 진짜 장애물 칸을 한 번이라도 잘못 지우면, 정확한 원인과 고칠 방법을 찾아 고친 뒤에만 Gazebo에 쓴다(사용자).**
+  정답 지도 거르개(상한): 98% 그물 35→100/100, 60% 그물 64→100/100(차선 밖 물체 0.25). 판단 자동4는 이 시험 결과 나올 때까지 멈춤(20시대).
 - 차선 어려운 장면 촬영 `~/cle53_data/shoot6.sh`(240장면, 시드 2000~2239, `m1_shots_lane_*`). 판단 자동4는 그동안 멈춤, 촬영 끝나면 스크립트가 다시 켬.
 
 ## 다음 할 일
