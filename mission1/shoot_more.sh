@@ -51,7 +51,9 @@ shoot_slot() {
     # ↑ 다 찍은 묶음은 건너뛴다. 덜 찍은 묶음은 지우고 다시
     rm -rf $out
     timeout 2400 python3 -m mission1.capture $out 21 10 $seed track_real_$w $opt > $out.log 2>&1
-    echo "$(date +%H:%M) 칸$slot $w $f $pp 시드 $seed~$((seed+20)) 끝 $? 장수 $(wc -l < $out/samples.jsonl 2>/dev/null)" >> $L
+    local rc=$?
+    # ↑ 종료 코드를 바로 받아 둔다(원래는 echo 안 $(date) 뒤의 $?라 항상 0이 찍혔다, 2026-12-13)
+    echo "$(date +%H:%M) 칸$slot $w $f $pp 시드 $seed~$((seed+20)) 끝 $rc 장수 $(wc -l < $out/samples.jsonl 2>/dev/null)" >> $L
     sleep 5
   done
 }
