@@ -110,12 +110,24 @@ class FakePerception:
             return None
         w['ahead'] = float(np.clip(w['ahead'] + self.rng.normal(0, .05), *c['walker_ahead']))
         s = self.tr.project([[state.x, state.y]])[0][0] + w['ahead']
+        if 'edge' in w:
+            # [추가 2026-12-13 사용자: 확 꺾기 단계부터] 다리 두 개(반지름 6cm, 좌우 18cm, 걸음에 따라 앞뒤 번갈아).
+            #   인지 격자가 사람을 다리 두 점으로 칠하는 것에 맞춤. edge = 오른쪽 실선 바깥 가장자리 → 안쪽 다리 가장자리(m)
+            w['phase'] += .5
+            d0 = self.tr.lane_pitch + LINE_HALF + w['edge'] + LEG_R           # 안쪽 다리 중심(중앙선에서 오른쪽으로)
+            legs = []
+            for dd, sgn in ((d0, 1), (d0 + LEG_GAP, -1)):
+                q, _ = self.tr.xy(s + sgn * .12 * np.sin(w['phase']), -dd)
+                legs.append(q + LEG_R * np.c_[np.cos(np.arange(8) * np.pi / 4), np.sin(np.arange(8) * np.pi / 4)])
+            poly = np.vstack(legs)
+            return legs if (np.abs(self.tr.project(poly)[1]) > self.tr.lane_pitch + LINE_HALF).all() else None
         p, _ = self.tr.xy(s, -(self.tr.lane_pitch + w['gap']))
         poly = p + .2 * np.c_[np.cos(np.arange(8) * np.pi / 4), np.sin(np.arange(8) * np.pi / 4)]
         return poly if (np.abs(self.tr.project(poly)[1]) > self.tr.lane_pitch + .1).all() else None
 
     def obstacle_points(self, state):
-        extra = self.clutter + [w for w in [self.walker_poly(state)] if w is not None]
+        wp = self.walker_poly(state)
+        extra = self.clutter + ([] if wp is None else wp if isinstance(wp, list) else [wp])   # 다리 두 개면 목록
         polys = [state.to_body(p) for p in [o.poly for o in self.tr.obstacles] + extra]
         polys = [p for p in polys if np.hypot(*p.mean(0)) < 6.0]
         if not polys:
@@ -271,6 +283,7 @@ class FakePerception:
 
 # ■ 역할: 차선 밖 물체(벽·기둥·가구 흉내 상자)와 감독관 설정을 만든다. 상자는 모든 꼭짓점이 바깥 실선에서
 #   0.2m 넘게 떨어진 것만 남긴다(급커브 안쪽에서 다른 도로 구간을 덮지 않게).
+LEG_R, LEG_GAP, LINE_HALF = .06, .18, .025                    # 감독관 다리 반지름, 두 다리 중심 좌우 간격, 실선 반폭(m). 다리 크기는 추정값
 NEAR_OBS = 0.0                                               # 장애물 옆 차선 밖 물체 확률(학습 주행 일부만)
 
 
@@ -300,4 +313,8 @@ def make_clutter(tr, rng):
                 if (np.abs(tr.project(box)[1]) > tr.lane_pitch + .2).all():
                     polys.append(box)
     walker = dict(ahead=rng.uniform(*c['walker_ahead']), gap=rng.uniform(*c['walker_gap'])) if rng.random() < k * c['walker'] else None
+    if walker and os.environ.get('WALKER2') == '1':
+        # [추가 2026-12-13 사용자] 다리 두 개 감독관. 절반은 실선 바로 밖(0~10cm), 절반은 10~90cm. 차선 밖 상자 배치는 그대로(이 뒤 난수 순서는 바뀜)
+        r2 = np.random.default_rng([int(rng.integers(1 << 30)), 41])
+        walker.update(edge=float(r2.uniform(0, .10) if r2.random() < .5 else r2.uniform(.10, .90)), phase=float(r2.uniform(0, 6.3)))
     return polys, walker

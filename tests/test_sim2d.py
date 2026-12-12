@@ -273,3 +273,24 @@ def test_same_seed_same_run():
         env.reset(3, clean(3))
         runs.append(np.array(follow(env, 0).log))
     assert np.array_equal(*runs)
+
+
+def test_walker_two_legs(monkeypatch):
+    """[2026-12-13] WALKER2=1이면 감독관이 다리 두 개(작은 원 2개)이고, 실선 밖에 있으며 안쪽 다리 가장자리가 edge만큼 떨어진다"""
+    import mission1.fake_perception as fpm
+    monkeypatch.setenv('WALKER2', '1')
+    monkeypatch.setitem(fpm.P['clutter'], 'walker', 1.0)
+    tr = make_track(3)
+    edges = []
+    for seed in range(20):
+        fp = FakePerception(tr, np.random.default_rng(seed))
+        st = on_track(tr, 5.0, lane=1)
+        legs = fp.walker_poly(st)
+        if legs is None:
+            continue
+        assert isinstance(legs, list) and len(legs) == 2
+        d = -tr.project(np.vstack(legs))[1]                        # 중앙선에서 오른쪽으로 거리
+        assert d.min() > tr.lane_pitch + fpm.LINE_HALF - 1e-6      # 실선 밖
+        assert abs(d.min() - (tr.lane_pitch + fpm.LINE_HALF + fp.walker['edge'])) < .01
+        edges.append(fp.walker['edge'])
+    assert len(edges) >= 10 and min(edges) < .10 and max(edges) > .10   # 붙은 경우와 떨어진 경우 둘 다
