@@ -210,7 +210,10 @@ def plots(out, nets, runs, abl, G, GM, V, W, K, fail):
     ax.set_xticks(x, names)
     ax.set_ylabel('완주한 맵 수 (100개 중)')
     ax.set_title('차선 밖 칸을 지우면 완주가 늘어나는가')
-    ax.legend()
+    ax.set_ylim(0, 112)
+    # ↑ 막대 위 숫자(100)가 잘리지 않게 위쪽 여유
+    ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.1), ncol=2)
+    # ↑ 범례를 그림 아래로(막대 위 숫자를 가리지 않게)
     fig.tight_layout()
     fig.savefig(os.path.join(out, 'rollout.png'), dpi=120)
     # (2) 묶음 지우기: 실패 직전 3초에서 경로가 몇 cm 바뀌나, 그물별 막대
