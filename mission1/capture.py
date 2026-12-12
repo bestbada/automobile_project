@@ -1,5 +1,5 @@
 """인지부 학습 사진 촬영: Gazebo에서 차를 순간이동시키며 카메라·라이다·초음파를 저장한다(주행하지 않으므로 슬립과 무관).
-사용(저장소 루트, ROS 환경): timeout 600 python3 -m mission1.capture <저장 폴더> [장면 수=10] [장면당 장수=10] [첫 시드=0] [월드=track_real_noon] [--hard] [--people] [--focus=curve|occl]
+사용(저장소 루트, ROS 환경): timeout 600 python3 -m mission1.capture <저장 폴더> [장면 수=10] [장면당 장수=10] [첫 시드=0] [월드=track_real_noon] [--hard] [--people] [--focus=curve|occl|light]
 저장: img/*.png(밝기 보정 전 원본), samples.jsonl(한 줄 = 사진 한 장), scenes.jsonl(장면). 정답은 labels.py가 나중에 계산"""
 import json
 # ↑ 촬영 기록을 JSON(글자로 된 표) 형식으로 저장하는 데 쓴다.
@@ -44,6 +44,7 @@ from common.interfaces import VehicleState
 from mission1.judge import clearance
 # ↑ 차와 장애물 사이 거리를 재는 함수. 겹치면 0이 나온다.
 from mission1.hard_scene import LOBBY_INSIDE, floor_sdf, in_box, make_hard_scene
+from mission1.labels import label
 from mission1.scene import add_people, make_scene, scene_sdf, scene_track
 # ↑ 장면 만들기, 장면을 Gazebo 설명서(SDF)로 바꾸기, 장면에서 지도 만들기 함수.
 
@@ -90,6 +91,10 @@ def sample_pose(rng, tr, focus=None):
             sharp = np.flatnonzero(np.abs(tr.curv) >= np.quantile(np.abs(tr.curv), .85))
             s = (sharp[rng.integers(len(sharp))] * tr.ds - rng.uniform(0, 1.2)) % tr.length
             k = -1
+        elif focus == 'light' and any(t.kind == 'light' for t in tr.stops):
+            # [추가 2026-12-13 사용자: 신호등 크기 무작위 사진] 신호등 있는 정지선 0.9~5m 앞에서만
+            lit = [t for t in tr.stops if t.kind == 'light']
+            s, k = lit[rng.integers(len(lit))].s - rng.uniform(.9, 5.0), -1
         elif focus == 'occl' and len(tr.obstacles):
             s, k = tr.obstacles[rng.integers(len(tr.obstacles))].s - rng.uniform(.3, 1.8), -1
         if k == 0:
@@ -307,7 +312,7 @@ def start_gazebo(world, log):
 def main():
     # ↑ 명령줄에서 실행되는 시작점이다.
     global FOCUS
-    FOCUS = next((x.split('=', 1)[1] for x in sys.argv if x.startswith('--focus=')), None)   # curve, occl: 차선 어려운 장면
+    FOCUS = next((x.split('=', 1)[1] for x in sys.argv if x.startswith('--focus=')), None)   # curve, occl: 차선 어려운 장면, light: 신호등 앞
     set_light.ELEV = (10, 75)                                                # 2026-12-12 사용자: 대회장 조건 모르니 해 고도를 넓게(원래 10~60)
     hard = '--hard' in sys.argv                                              # 어려운 맵 장면(90도 꺾임·연속 S자 바닥 그림)
     a = [x for x in sys.argv[1:] if not x.startswith('--')]        # --hard, --people 은 옵션
@@ -357,6 +362,12 @@ def main():
         for seed in range(seed0, seed0 + n_scene):
             # ↑ 첫 시드부터 장면 수만큼 시드를 하나씩 꺼낸다(시드 1개 = 장면 1개).
             scene, rng = (make_hard_scene if hard else make_scene)(seed), np.random.default_rng([seed, 11])
+            scene['lamp_v'] = 2
+            # ↑ [추가 2026-12-13] 신호등 모양 판(2 = 크기 무작위 + 실물 모양). 학습 데이터를 합칠 때 이 표시가 없는 장면의
+            #   신호등 사진은 뺀다(사용자 결정: 옛 신호등 사진은 학습에서 제외)
+            if FOCUS == 'light' and all(t['state'] == 'none' for t in scene['stops']):
+                scene['stops'][0]['state'] = str(np.random.default_rng([seed, 37]).choice(['red', 'green', 'yellow'], p=[.4, .4, .2]))
+                # ↑ [추가 2026-12-13] 신호등 전용 촬영인데 신호등이 모두 '없음'인 장면은 첫 정지선에 불을 켠다(아니면 아무 데나 찍힘)
             if '--people' in sys.argv:                                       # 차선 밖 사람(관객·감독관). 어려운 장면은 바닥 그림 안에만
                 add_people(scene, scene_track(scene), np.random.default_rng([seed, 13]), (0.0, 0.0, 9.0) if hard else None)
             if hard:                                                         # 어려운 맵 바닥 그림을 공식 바닥 위에 깐다
@@ -379,8 +390,9 @@ def main():
                     # ↑ Gazebo가 꺼졌다는 오류를 내고 중단한다. 원인은 gazebo.log에서 본다.
                 st, focus = sample_pose(rng, tr, FOCUS), FOCUS
                 for tries in range(1000):                                    # 어려운 장면은 바닥 그림 가운데에서만 찍는다
-                    if not hard or in_box(st):
+                    if (not hard or in_box(st)) and (focus != 'light' or label(scene, [st.x, st.y, st.yaw], tr).light_state):
                         break
+                    # ↑ [추가 2026-12-13] 신호등 전용(--focus=light)은 정답에 신호등이 잡히는 위치만(커브 뒤 등이 화면 밖, 너무 가까워 위로 벗어남 제외)
                     if tries == 300:
                         focus = None
                     # ↑ [수정 2026-12-12 밤] 급커브(--focus=curve)가 모두 바닥 그림 밖인 맵에서 끝없이 다시 뽑아 촬영이 멈췄다(장면 3058).
