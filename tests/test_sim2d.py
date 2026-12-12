@@ -234,6 +234,25 @@ def test_rear_camera():
     assert o[0] == 1 and abs(o[2] - 0.1) < 0.03 and abs(o[1] + 0.075) < 0.03
 
 
+def test_rear_lane_matches_2d():
+    # 실차·Gazebo용 후방 영상처리(rear_lane.py)가 2D와 같은 값을 내는지: 실측 카메라 자세로 곧은 길 후방 사진을 합성한다
+    import math, sys
+    sys.path.insert(0, 'src/camera_perception_pkg')
+    from camera_perception_pkg.rear_lane import CAM_BACK, CAM_H, PITCH, rear_lane
+    from camera_perception_pkg.lane_cv import FX, IH, IW, LANE_OFF
+    v, u = np.mgrid[0:IH, 0:IW].astype(float)
+    a, b = (u - IW / 2) / FX, (v - IH / 2) / FX
+    c, s = math.cos(PITCH), math.sin(PITCH)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        d = CAM_H * (c - b * s) / (b * c + s)            # 화면 점 → 카메라 뒤 바닥 거리
+    for yaw, y0 in [(0.1, 0.0), (0.0, 0.1), (-0.1, 0.05)]:     # 뒷축 위치 y0, 틀어진 각 yaw(둘 다 +왼쪽)
+        side = y0 - (d + CAM_BACK) * math.sin(yaw) + a * (d * c + CAM_H * s) * math.cos(yaw)
+        line = (np.abs(np.abs(side) - LANE_OFF) < 0.025) & (b * c + s > 0)
+        off, head, _ = rear_lane(np.dstack([np.where(line, 220, 90).astype(np.uint8)] * 3))
+        # 2D(fake_perception.rear_lane)와 같은 정의: 차 뒤 0.75m 지점의 차로 중심 기준 위치, 방향
+        assert abs(off - (y0 - 0.75 * math.sin(yaw))) < 0.01 and abs(head - yaw) < 0.015
+
+
 def test_perception_stop_and_light():
     tr = clean(0)
     fp = FakePerception(tr, np.random.default_rng(0), noise=False)
