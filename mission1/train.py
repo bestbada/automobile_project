@@ -221,8 +221,10 @@ def evaluate(model, batches, dev):
         s['fg'] += float(f.sum())
         # ↑ 라이다·카메라가 보는 칸만 따로 센 재현(위치를 알 수 있는 칸).
         cm = c[:, [3, 0, 0, 0, 1], None, None]
-        pb, gb = (o['bev'] > 0).float() * cm, (b['bev'] >= .99).float() * cm
-        # ↑ 정답은 띠의 가운데(값 1)만, 예측은 확률 50% 넘는 칸
+        pb, gb = (o['bev'] > 0).float() * cm, (b['bev'] > .5).float() * cm
+        # ↑ 정답도 예측도 50% 넘는 칸(±1칸 허용).
+        #   [수정 2026-12-13 사용자] 전에는 정답을 띠 가운데(값 1, 한 칸)만 봐서, 정답 띠(약 3칸)를 그대로 칠해도 정밀도가 20~40%로 나왔다.
+        #   e20 그물을 이 기준으로 다시 재면 선 채널 정밀 95~98%. 장애물 채널은 정답이 0/1이라 그대로
         nb = lambda a: F.max_pool2d(a, 3, 1, 1)
         bs += torch.stack([(gb * nb(pb)).sum((0, 2, 3)), gb.sum((0, 2, 3)), (pb * nb(gb)).sum((0, 2, 3)), pb.sum((0, 2, 3))]).cpu()
         mk, rk = US_MASK.to(dev), US_R.to(dev)

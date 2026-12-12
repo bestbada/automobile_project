@@ -261,7 +261,10 @@ def loss_fn(out, tgt):
     # [추가 2026-12-12 밤] 격자 형식 5장: 채널마다 칸 손실 + Dice. 선·정지선 정답은 부드러운 띠(0~1)
     #   채점 여부: 장애물=conf[3], 선 3장=conf[0], 정지선=conf[1](반쯤 걸친 정지선은 빼는 기존 규칙 그대로)
     gb, pb = tgt['bev'], out['bev'].sigmoid()
-    pw = torch.tensor([30., 10., 10., 10., 10.], device=conf.device)[None, :, None, None]
+    pw = torch.tensor([30., 3., 3., 3., 3.], device=conf.device)[None, :, None, None]
+    # ↑ [수정 2026-12-13 사용자: 선이 정답보다 한 칸 굵게 칠해짐] 선 채널 무게 10 → 3. 부드러운 띠(정답 t)에서 무게 w일 때
+    #   최적 확률 = w·t / (w·t + 1 − t). 가운데에서 두 칸 옆(t = 0.135)이 w=10이면 0.61로 50%를 넘어 한 칸 더 칠했다.
+    #   w < 6.4면 50% 아래(w=3이면 0.32) → 정답 띠(50% 넘는 칸 약 3칸)와 같은 굵기. 장애물은 정답이 0/1이라 30 그대로
     # ↑ 칠한 칸이 드물어 놓치면 크게 벌한다(장애물은 옛 격자와 같은 30, 선은 띠가 넓어 10)
     bce = F.binary_cross_entropy_with_logits(out['bev'], gb, pos_weight=pw, reduction='none').mean((2, 3))
     dice = 1 - (2 * (pb * gb).sum((2, 3)) + 1) / (pb.sum((2, 3)) + gb.sum((2, 3)) + 1)
