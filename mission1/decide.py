@@ -156,7 +156,23 @@ class Steps(torch.utils.data.Dataset):
         k = np.searchsorted(self.offs, i, 'right') - 1
         flat, n, v, y = self.data[k]
         j = i - self.offs[k]
-        return torch.from_numpy(render(unpack(flat, n, j, self.cell[k])).astype(np.float16)), torch.from_numpy(v[j]), torch.from_numpy(y[j])
+        return torch.from_numpy(render(unpack(flat, n, j, self.cell[k])).astype(np.float16)), torch.from_numpy(np.array(v[j])), torch.from_numpy(np.array(y[j]))
+        # ↑ np.array: 디스크 배열(mmap, 읽기 전용)에서 한 줄을 복사해 넘긴다
+
+
+# ■ 역할: [추가 2026-12-13] 회차 데이터를 디스크에서 직접 읽는 배열(mmap)로 연다. 전에는 모든 회차를 메모리에 들고 있어
+#   회차마다 약 210MB씩 늘었다(회차 10~15쯤 16GB 컴퓨터가 바닥날 상황, 사용자 승인). 압축 안 한 .npy가 없으면 npz에서 한 번 만든다
+ROUND_KEYS = ('flat', 'n', 'vec', 'y')
+
+
+def load_round(out, r):
+    path = lambda k: os.path.join(out, f'round{r}_{k}.npy')
+    if not all(os.path.exists(path(k)) for k in ROUND_KEYS):
+        z = np.load(os.path.join(out, f'round{r}.npz'))
+        for k in ROUND_KEYS:
+            np.save(path(k) + '.tmp.npy', z[k])
+            os.replace(path(k) + '.tmp.npy', path(k))                   # 반쯤 쓴 파일이 남지 않게
+    return tuple(np.load(path(k), mmap_mode='r') for k in ROUND_KEYS)
 
 
 def train(net, data, epochs, log, dup=None):
@@ -205,8 +221,7 @@ def main():
         net = Net(sd['mlp.0.weight'].shape[1] - FEAT)
         net.load_state_dict(sd)
         while os.path.exists(os.path.join(out, f'round{start}.npz')):
-            z = np.load(os.path.join(out, f'round{start}.npz'))
-            data.append((z['flat'], z['n'], z['vec'], z['y']))
+            data.append(load_round(out, start))
             start += 1
         log(f'이어서: 회차 {start}개 데이터 {sum(len(d[2]) for d in data)}개, 그물 {out}/model.pt')
     with Pool(procs) as pool:
@@ -243,7 +258,8 @@ def main():
             cnt_ = np.concatenate([x[0][1] for x in res])
             v, y = (np.concatenate(k) for k in zip(*[x[1:3] for x in res]))
             np.savez_compressed(os.path.join(out, f'round{r}.npz'), flat=flat, n=cnt_, vec=v, y=y)
-            data.append((flat, cnt_, v, y))                   # 회차별로 하나씩(격자는 칸 번호로, 그림은 학습 때 그림)
+            del flat, cnt_                                    # 메모리에서 놓고 디스크 배열로 다시 연다
+            data.append(load_round(out, r))                   # 회차별로 하나씩(격자는 칸 번호로, 그림은 학습 때 그림)
             log(f'회차 {r}(정답 운전 비율 {beta}{", 어려운 맵" if HARD else ""}{"" if KICK else ", 확 꺾기 끔"}, 차선 밖 물체 {os.environ.get("CLUTTER", "1")}): 맵 {n_map}개, {len(y)}개 모음, 주행 결과 {dict(collections.Counter(x[3] for x in res))}, 실패 맵 다시 {len(again)}개')
             res = None                                        # 맵별 조각을 놓아 메모리를 비운다
             if net is None:

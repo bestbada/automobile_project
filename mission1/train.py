@@ -136,7 +136,8 @@ def seed_worker(_):
 
 # ■ 역할: 사진 묶음을 일꾼 10명으로 읽어 오는 장치를 만든다.
 def loader(ds, shuffle):
-    return DataLoader(ds, BATCH, shuffle=shuffle, num_workers=WORKERS, worker_init_fn=seed_worker, persistent_workers=True)
+    return DataLoader(ds, BATCH, shuffle=shuffle, num_workers=WORKERS, worker_init_fn=seed_worker, persistent_workers=shuffle)
+    # ↑ [수정 2026-12-13] 평가용(shuffle=False)은 평가 때만 일꾼을 띄운다. 계속 살려 두면 일꾼 10개가 약 2GB를 쥐고 있었다(사용자 승인)
     # ↑ shuffle=True면 매 에폭 순서를 섞는다. 일꾼은 에폭마다 새로 뜬다.
 
 

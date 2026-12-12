@@ -29,3 +29,16 @@ def test_target_round_trip():
 def test_expert_rollout_finishes():
     (flat, n), v, y, result = rollout((3, 1.0, None, False))
     assert result == 'finish' and len(n) == len(v) == len(y) > 100 and len(flat) == n.sum()
+
+
+def test_load_round_mmap(tmp_path):
+    """[2026-12-13] 회차 데이터를 디스크 배열(mmap)로 열어도 npz와 값이 같다"""
+    import numpy as np
+    import mission1.decide as d
+    rng = np.random.default_rng(0)
+    arrs = dict(flat=rng.integers(0, 200, (50, 2), dtype=np.uint8), n=rng.integers(0, 5, (10, 5)).astype(np.int32),
+                vec=rng.random((10, 25), dtype=np.float32), y=rng.random((10, 12), dtype=np.float32))
+    np.savez_compressed(tmp_path / 'round0.npz', **arrs)
+    for _ in range(2):                                           # 두 번째는 이미 만든 .npy를 연다
+        got = d.load_round(str(tmp_path), 0)
+        assert all(isinstance(g, np.memmap) and np.array_equal(g, arrs[k]) for g, k in zip(got, d.ROUND_KEYS))
