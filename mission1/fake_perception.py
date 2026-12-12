@@ -5,6 +5,7 @@ import numpy as np
 
 from common.interfaces import CELL, GRID_SHAPE, GRID_X, GRID_Y, LANE_X, NONE, PerceptionOutput
 from common.config import CFG, load
+from mission1.bev import BEV_X, BEV_Y, cells
 
 P = load('mission1/sim2d.yaml')['perception']
 FRONT = CFG['vehicle']['front']
@@ -62,6 +63,24 @@ def rear_seen(back, side):
     return (depth > 0.1) & (np.abs(side) < depth * t) & (np.abs(down) < depth * t * 9 / 16)
 
 
+def behind(cam, pts, polys):
+    """[추가 2026-12-12 밤] 카메라(cam)에서 바닥 점(pts)으로 가는 시선이 장애물 다각형 변을 지나면 참(그 점은 가려 안 보임)"""
+    hid = np.zeros(len(pts), bool)
+    if not polys or not len(pts):
+        return hid
+    e0 = np.vstack([p for p in polys])
+    e1 = np.vstack([np.roll(p, -1, 0) for p in polys])
+    d = pts - cam
+    f = e1 - e0
+    den = d[:, None, 0] * f[None, :, 1] - d[:, None, 1] * f[None, :, 0]
+    w = e0[None] - cam
+    with np.errstate(divide='ignore', invalid='ignore'):
+        t = (w[..., 0] * f[None, :, 1] - w[..., 1] * f[None, :, 0]) / den
+        u = (w[..., 0] * d[:, None, 1] - w[..., 1] * d[:, None, 0]) / den
+    return ((t > 0) & (t < 1) & (u >= 0) & (u <= 1)).any(1)
+    # ↑ 시선(cam→점, t는 0~1)과 변(u는 0~1)이 만나면 가림
+
+
 def visible(dist, h=P['obstacle_height']):
     """센서별로 실제 감지되는 광선. h = 장애물 높이(광선마다 다르게 줄 수 있음)"""
     # [수정 2026-12-11] 이유: Gazebo 장면의 장애물은 높이가 제각각(0.30~0.50m)이라 정답 계산에서 높이를 따로 주려고
@@ -79,6 +98,7 @@ class FakePerception:
     def __init__(self, track, rng, noise=True):
         self.tr, self.rng, self.k = track, rng, float(noise)
         self.mem = np.zeros((0, 3))      # 본 장애물 점: 월드 x, y, 본 시각
+        self.lmem = np.zeros((0, 4))     # 본 선·정지선 점: 월드 x, y, 채널(1 실선, 2 점선, 3 정지선), 본 시각
         self.stop = None                 # 화면에서 사라진 정지선 추적: [다음 정지선 거리, 오차]
         self.light = [NONE, NONE, 0.0]   # 내보내는 값, 바뀔 값, 바뀔 시각
         self.clutter, self.walker = make_clutter(track, rng) if noise else ([], None)   # 차선 밖 물체(판단부는 무시해야 함)
@@ -187,12 +207,62 @@ class FakePerception:
         head = (state.yaw - h + np.pi) % (2 * np.pi) - np.pi
         out.rear_lane[:] = 1, off + self.k * self.rng.normal(0, n['offset']), head + self.k * self.rng.normal(0, n['heading'])
 
+    # ■ 역할: [추가 2026-12-12 밤, 격자 형식] 카메라에 보이는 선·정지선 점을 잡음과 함께 만들고 3초 기억한다(장애물 기억과 같은 방식).
+    #   그래서 카메라가 못 보는 차 옆(앞 1.15m ~ 뒤 0.35m)에도 지나온 선이 남는다. 장애물 뒤에 가린 선은 안 보인다
+    #   (예전 가짜 인지에는 가림이 없어 Gazebo 정답과 달랐음). 결과는 self.src(채널별 칸 번호, mission1/bev.py)
+    def bev(self, state, t):
+        tr, n, cam, rc = self.tr, P['lane_noise'], P['camera'], P['rear_camera']
+        s0 = tr.project([[state.x, state.y]])[0][0]
+        idx = (int(s0 / tr.ds) + np.arange(-int(2.0 / tr.ds), int(5.0 / tr.ds))) % len(tr.center)
+        c, nr = tr.center[idx], tr.nor[idx]
+        c, nr = np.vstack([c, (c[:-1] + c[1:]) / 2]), np.vstack([nr, (nr[:-1] + nr[1:]) / 2])
+        # ↑ 차 뒤 2m ~ 앞 5m의 도로 중심선. 점 사이(5cm)에 가운데 점을 더해 2.5cm 간격으로
+        polys = [state.to_body(p) for p in [o.poly for o in tr.obstacles] + self.clutter]
+        seen = []
+        for ch, d in ((1, tr.lane_pitch), (2, 0.0), (1, -tr.lane_pitch)):
+            if self.k and self.rng.random() < n['drop_line']:
+                continue
+            off = d + self.k * (self.rng.normal(0, n['line']) + self.rng.normal(0, n['point'] / 2, len(c)))
+            # ↑ 선마다 이번 걸음 오차(통째로 밀림) + 점마다 작은 오차
+            seen.append((ch, c + off[:, None] * nr if np.ndim(off) else c + off * nr))
+        for st in tr.stops:
+            if abs((st.s - s0 + tr.length / 2) % tr.length - tr.length / 2) < 5.0:
+                (p0, h), dd = tr.xy(st.s), np.arange(-tr.lane_pitch, tr.lane_pitch, 0.02)
+                e = self.k * self.rng.normal(0, P['stop_noise'])
+                seen.append((3, p0 + np.c_[np.cos(h), np.sin(h)] * e + dd[:, None] * np.c_[-np.sin(h), np.cos(h)]))
+                # ↑ 정지선: 도로 폭 전체를 가로지르는 선(앞뒤 오차 stop_noise)
+        add = []
+        for ch, w in seen:
+            b = state.to_body(w)
+            x, y = b[:, 0], b[:, 1]
+            cy_, sy_ = np.cos(cam['yaw']), np.sin(cam['yaw'])
+            fwd, left = cy_ * (x - cam['x']) + sy_ * y, cy_ * y - sy_ * (x - cam['x'])
+            depth = fwd * np.cos(cam['pitch']) + cam['z'] * np.sin(cam['pitch'])
+            front = (x >= cam['floor'][0]) & (x <= cam['floor'][1]) & (np.abs(left) < depth * np.tan(cam['hfov'] / 2))
+            front &= ~behind(np.array([cam['x'], 0.0]), b, polys)
+            rear = rear_seen(rc['x'] - x, y) & ~behind(np.array([rc['x'], 0.0]), b, polys)
+            # ↑ 전방 카메라(바닥이 보이는 거리·화각 안, 장애물에 안 가림) 또는 후방 카메라에 보이는 점만
+            ok = front | rear
+            if self.k:
+                ok &= self.rng.random(len(b)) > n['drop_point']
+            add.append(np.c_[w[ok], np.full(ok.sum(), ch), np.full(ok.sum(), t)])
+        self.lmem = np.vstack([self.lmem[self.lmem[:, 3] > t - P['memory']]] + add)
+        b = state.to_body(self.lmem[:, :2])
+        pts = state.to_body(self.mem[:, :2])
+        if self.k:
+            pts = pts[self.rng.random(len(pts)) > P['grid_miss']]
+            m = self.rng.poisson(P['grid_false'] * GRID_SHAPE[0] * GRID_SHAPE[1])
+            pts = np.vstack([pts, np.c_[self.rng.uniform(*BEV_X, m), self.rng.uniform(*BEV_Y, m)]])
+            # ↑ 장애물 놓침·헛보임(5cm 칸 기준 비율을 같은 넓이로)
+        self.src = dict(obs=cells(pts), **{k: cells(b[self.lmem[:, 2] == i]) for i, k in ((1, 'solid'), (2, 'dash'), (3, 'stop'))})
+
     def observe(self, state, nxt, t):
         out = PerceptionOutput()
         self.lanes(out, state)
         self.rear_lane(out, state)
         self.stopline(out, nxt, t)
         out.occ_grid = self.occupancy(state, t)
+        self.bev(state, t)
         out.conf[:] = [out.lane_vis.mean(), out.stopline_exists, out.light_state != NONE, 1.0]
         return out
 

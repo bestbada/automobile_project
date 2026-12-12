@@ -1,17 +1,19 @@
 import numpy as np
 import torch
 
-from common.interfaces import STOP, DecisionOutput, GRID_SHAPE
+from common.interfaces import STOP, DecisionOutput
 from mission1.decide import Net, features, rollout, target, to_decision
 from mission1.env import Mission1Env
 
 
 def test_features_and_net_shapes():
+    from mission1.bev import BEV_SHAPE, render, pack, unpack
     obs, _ = Mission1Env().reset(1)
-    obs['perception'].occ_grid[:] = 0
-    obs['perception'].occ_grid[3, 5] = 1.0              # 5cm 칸 (3,5) → 10cm 칸 (1,2)
-    g, v = features(obs)
-    assert g.shape == (GRID_SHAPE[0] // 2, GRID_SHAPE[1] // 2) and g[1, 2] == 1 and g.sum() == 1
+    src, v = features(obs)
+    g = render(src)
+    assert g.shape == (4, *BEV_SHAPE) and g[1].max() > .9           # 출발 자리에서 실선이 보인다
+    flat, n = pack([src, src])
+    assert all((unpack(flat, n, 1)[k] == src[k]).all() for k in src)   # 저장 형식으로 묶었다 풀어도 같다
     y = Net(len(v))(torch.tensor(g[None]), torch.tensor(v[None]))
     assert y.shape == (1, 12)
 
@@ -25,5 +27,5 @@ def test_target_round_trip():
 
 
 def test_expert_rollout_finishes():
-    g, v, y, result = rollout((3, 1.0, None, False))
-    assert result == 'finish' and len(g) == len(v) == len(y) > 100
+    (flat, n), v, y, result = rollout((3, 1.0, None, False))
+    assert result == 'finish' and len(n) == len(v) == len(y) > 100 and len(flat) == n.sum()

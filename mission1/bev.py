@@ -1,0 +1,58 @@
+"""미션 1 격자(BEV) 형식: 인지부가 판단부에 넘기는 '위에서 내려다본 격자 4장'.
+2026-12-12 밤 사용자 결정: 장애물(격자)과 차선(숫자 60개)을 따로 주니 판단부가 '이 칸이 실선 밖인가'를 스스로 계산해야 했고,
+차선 밖 물체를 넣자 98% → 2%로 무너졌다. 규칙 거르개도 커브·잡음·차 옆에서 예외가 계속 나왔다
+(docs/mission1/추적/판단부_차선밖물체.md). 그래서 장애물·실선·점선·정지선을 같은 격자에 칠해 넘긴다.
+칸 2.5cm(사용자: 차선도 부드럽게. 장애물 5cm는 판단부에서 최대 10cm 부풀어 심판 7cm보다 컸음), 차 기준 앞 3.5m·뒤 1m·좌우 2.5m.
+
+저장은 '칠할 칸 번호'(칸당 2바이트)로 하고 그림은 쓸 때 그린다(그림 한 장 288KB × 걸음 100만 개는 못 담아서).
+"""
+import cv2
+import numpy as np
+
+BEV_X, BEV_Y, BEV_CELL = (-1.0, 3.5), (-2.5, 2.5), 0.025
+BEV_SHAPE = (round((BEV_X[1] - BEV_X[0]) / BEV_CELL), round((BEV_Y[1] - BEV_Y[0]) / BEV_CELL))
+# ↑ 180 × 200칸. [앞뒤 줄 번호, 좌우 칸 번호], 줄 0 = 차 뒤 1m, 칸 0 = 오른쪽 2.5m
+CHANNELS = ('obs', 'solid', 'dash', 'stop')
+# ↑ 장애물, 실선(양쪽 바깥 선), 점선(가운데 선, 끊긴 곳도 이어서 칠함), 정지선
+SIGMA = 1.0
+# ↑ 선을 부드러운 띠로 그리는 폭(칸 단위, 1칸 = 2.5cm). 칸 경계에 걸린 선도 양쪽 칸 값 비율로 칸보다 정밀하게 읽히게
+_PEAK = cv2.GaussianBlur(np.pad(np.ones((1, 41), np.float32), ((20, 20), (0, 0))), (0, 0), SIGMA)[20, 20]
+# ↑ 한 칸 굵기 직선을 흐렸을 때 가운데 값. 이것으로 나눠 선 가운데가 1이 되게 한다
+
+
+# ■ 역할: 차 기준 점들(m) → 격자 칸 번호(uint8 두 개). 격자 밖은 버리고 같은 칸은 하나만 남긴다
+def cells(pts):
+    pts = np.asarray(pts, np.float64).reshape(-1, 2)
+    i = np.floor((pts - [BEV_X[0], BEV_Y[0]]) / BEV_CELL).astype(int)
+    i = i[((i >= 0) & (i < BEV_SHAPE)).all(1)]
+    return np.unique(i, axis=0).astype(np.uint8)
+
+
+# ■ 역할: 칸 번호 묶음(채널별) → 격자 그림 (4, 180, 200) float32, 값 0~1
+def render(src):
+    out = np.zeros((len(CHANNELS), *BEV_SHAPE), np.float32)
+    for c, name in enumerate(CHANNELS):
+        ij = src.get(name)
+        if ij is None or not len(ij):
+            continue
+        out[c, ij[:, 0], ij[:, 1]] = 1.0
+        if name != 'obs':
+            out[c] = np.minimum(cv2.GaussianBlur(out[c], (0, 0), SIGMA) / _PEAK, 1.0)
+            # ↑ 선은 부드러운 띠로(장애물은 칸 그대로)
+    return out
+
+
+# ■ 역할: 걸음마다 바뀌는 길이의 칸 번호들을 한 배열로 묶어 저장/꺼내기(회차 데이터 파일용)
+def pack(srcs):
+    n = np.array([[len(s.get(k, ())) for k in CHANNELS] for s in srcs], np.int32)
+    flat = np.concatenate([s[k] for s in srcs for k in CHANNELS if len(s.get(k, ()))] or [np.zeros((0, 2), np.uint8)])
+    return flat, n
+
+
+def unpack(flat, n, i, off=None):
+    """i번째 걸음의 칸 번호 묶음. off = n.sum(1)의 누적합(미리 계산해 주면 빠름)"""
+    off = np.r_[0, np.cumsum(n.sum(1))] if off is None else off
+    a, out = off[i], {}
+    for k, m in zip(CHANNELS, n[i]):
+        out[k], a = flat[a:a + m], a + m
+    return out

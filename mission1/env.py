@@ -34,7 +34,8 @@ class Mission1Env:
     def _obs(self):
         st = self.vehicle.state
         return dict(perception=self.perception.observe(st, self.judge.next_stop(), self.judge.t),
-                    v_cmd=float(self.last.v_target), steer=st.steer, last=self.last)
+                    v_cmd=float(self.last.v_target), steer=st.steer, last=self.last,
+                    bev=self.perception.src)                 # 격자 형식용 칸 번호(mission1/bev.py, 2026-12-12 밤)
 
     def step(self, d):
         self.last = d

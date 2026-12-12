@@ -22,6 +22,7 @@ import mission1.judge as judge
 from maps.trackgen import make_track
 from mission1.env import Mission1Env
 from mission1.expert import expert
+from mission1.bev import pack, render, unpack
 
 V_MAX = CFG['vehicle']['v_max']
 BETA = [1.0, 0.5, 0.25, 0.0]          # 회차별 정답 운전사가 직접 운전하는 비율(그 뒤 회차는 0)
@@ -30,32 +31,38 @@ HARD = False                          # --hard: 어려운 맵. main에서 Pool�
 KICK = True                           # --nokick: 학습 주행에서 확 꺾기를 끈다(천천히 밀기는 그대로). 튼튼함 평가는 늘 켬
 
 
-OCC_THRESH = 0.5                                  # 인지 격자 확률을 장애물로 볼 기준(실주행 보고 조정)
+# [바꿈 2026-12-12 밤, 사용자 결정 '격자로 갈아엎자'] 입력 = 격자 4장(장애물·실선·점선·정지선, 2.5cm, mission1/bev.py) + 숫자 25개.
+#   전에는 장애물 격자 1장(10cm, 0/1) + 숫자 88개(차선 3줄×10점 등)라, 판단부가 '이 칸이 실선 밖인가'를 스스로 계산해야 했다.
+#   차선 숫자는 뺐다(그물이 격자의 선을 쓰게). 옛 그물·데이터: ~/cle53_data/backup_before_grid_20261212/
+FEAT = 64 * 4 * 4                                 # CNN이 내는 특징 수
 
 
-# ■ 역할: 관측 하나를 그물 입력 두 가지(장애물 지도 10cm 칸, 숫자 벡터)로 바꾼다.
+# ■ 역할: 관측 하나를 그물 입력 두 가지(격자 칸 번호 묶음, 숫자 벡터)로 바꾼다. 격자 그림은 render(src)로 그린다
 def features(obs):
     p, last = obs['perception'], obs['last']
-    g = np.asarray(p.occ_grid) >= OCC_THRESH
-    # ↑ 인지 그물은 칸마다 장애물 확률(0~1)을 내지만 판단부는 0/1로만 배웠다 → 0.5 이상만 장애물로(2026-12-12 사용자: 주행하며 조정)
-    grid = g.reshape(g.shape[0] // 2, 2, g.shape[1] // 2, 2).max((1, 3))      # 5cm 칸 → 10cm 칸(2×2 중 큰 값)
-    vec = np.concatenate([p.lane_y.ravel(), p.lane_vis.ravel(), p.lane_type,
-                          [p.stopline_exists, p.stopline_dist, p.light_state == RED, p.light_state == GREEN],
+    vec = np.concatenate([[p.stopline_exists, p.stopline_dist, p.light_state == RED, p.light_state == GREEN],
                           p.conf, p.rear_lane, [obs['v_cmd'] / V_MAX, obs['steer']],
                           last.path_y, [last.v_target / V_MAX, last.mode == STOP]])
-    return grid.astype(np.float16), vec.astype(np.float32)
+    return obs['bev'], vec.astype(np.float32)
 
 
-# ■ 역할: 판단부 그물. 장애물 지도 → 작은 CNN, 숫자 벡터와 합쳐 MLP → 경로 10점·목표 속도·정지 점수.
+# ■ 역할: 판단부 그물. 격자 4장 → CNN, 숫자 벡터와 합쳐 MLP → 경로 10점·목표 속도·정지 점수.
 class Net(nn.Module):
     def __init__(self, n_vec):
         super().__init__()
-        self.cnn = nn.Sequential(nn.Conv2d(1, 16, 5, 2, 2), nn.ReLU(), nn.Conv2d(16, 32, 3, 2, 1), nn.ReLU(),
-                                 nn.Conv2d(32, 32, 3, 2, 1), nn.ReLU(), nn.AdaptiveAvgPool2d((4, 4)), nn.Flatten())
-        self.mlp = nn.Sequential(nn.Linear(512 + n_vec, 128), nn.ReLU(), nn.Linear(128, 128), nn.ReLU(), nn.Linear(128, 12))
+        c = lambda i, o, k=3: [nn.Conv2d(i, o, k, 2, k // 2), nn.ReLU()]
+        self.cnn = nn.Sequential(*c(4, 16, 5), *c(16, 32), *c(32, 64), *c(64, 64), nn.AdaptiveAvgPool2d((4, 4)), nn.Flatten())
+        # ↑ 180×200 → 90×100 → 45×50 → 23×25 → 12×13 → 4×4로 모음
+        self.mlp = nn.Sequential(nn.Linear(FEAT + n_vec, 256), nn.ReLU(), nn.Linear(256, 128), nn.ReLU(), nn.Linear(128, 12))
 
-    def forward(self, grid, vec):
-        return self.mlp(torch.cat([self.cnn(grid[:, None].float()), vec], 1))
+    def forward(self, bev, vec):
+        return self.mlp(torch.cat([self.cnn(bev.float()), vec], 1))
+
+
+def decide_step(net, src, vec):
+    """그물 하나로 한 걸음 판단(격자를 그려 넣는다)"""
+    with torch.no_grad():
+        return to_decision(net(torch.from_numpy(render(src)[None]), torch.tensor(vec[None]))[0].numpy())
 
 
 # ■ 역할: 그물 출력 한 줄을 판단 출력 양식으로 바꾼다.
@@ -90,7 +97,7 @@ def rollout(args):
     rng = np.random.default_rng([seed, 5])
     net = None
     if state_dict is not None:
-        net = Net(state_dict['mlp.0.weight'].shape[1] - 512)          # 입력 크기는 저장된 그물에서 읽는다
+        net = Net(state_dict['mlp.0.weight'].shape[1] - FEAT)         # 입력 크기는 저장된 그물에서 읽는다
         net.load_state_dict(state_dict)
         net.eval()
     env = Mission1Env()
@@ -104,8 +111,7 @@ def rollout(args):
         if net is None or rng.random() < beta:
             act = good
         else:
-            with torch.no_grad():
-                act = to_decision(net(torch.tensor(g[None]), torch.tensor(v[None]))[0].numpy())
+            act = decide_step(net, g, v)
         if shake:
             off = 0.9 * off + rng.normal(0, 0.01)         # 천천히 변하는 옆 밀림
             # [추가 2026-12-12] 확 꺾기: 평균 8초(판단 0.1초 × 80번)에 한 번 경로를 8~20cm 한쪽으로(15~35cm는 정답 운전사도 10맵 중 3번 이탈) 틀고 1초 안팎에 사라지게.
@@ -115,7 +121,7 @@ def rollout(args):
             kick *= 0.7
             act = DecisionOutput(act.path_y + (off + kick) * np.minimum(PATH_X, 1.0), act.v_target, act.mode)
         obs, _, done, trunc, _ = env.step(act)
-    return np.array(grids), np.array(vecs), np.array(ys), env.judge.result
+    return pack(grids), np.array(vecs), np.array(ys), env.judge.result
 
 
 # ■ 역할: 그물 혼자 운전시켜 결과를 센다(섞기 없음). shake=True면 학습 때와 같은 흔들기·확 꺾기를 넣는다(튼튼함 평가).
@@ -124,46 +130,49 @@ def evaluate(pool, state_dict, shake=False):
     return collections.Counter(x[3] for x in r), [(s, x[3]) for s, x in zip(EVAL_SEEDS, r) if x[3] != 'finish']
 
 
-# [추가 2026-12-12] 빨간불에 서 있다가 차선 한 줄이 '안 보임→보임'으로 바뀌자 정지 점수가 +4 → -2.5로 뒤집혀 출발했다
-#   (어려운 맵 9037·9051, 신호·정지선 입력은 그대로). 정답 행동은 차선 보임과 무관하므로, 학습 때 묶음의 30%에서
-#   차선 한 줄(위치 10개+보임 10개)을 지우고 차선 신뢰도를 흔들어 그물이 이 연관을 쓰지 못하게 한다.
-#   입력 순서: lane_y 0~29(3줄×10), lane_vis 30~59, lane_type 60~62, 정지·신호 63~66, conf 67~70
-def lane_dropout(vb, p=0.3):
-    vb = vb.clone()
-    pick = torch.rand(len(vb)) < p
-    line = torch.randint(0, 3, (len(vb),))
-    for k in range(3):
-        r = pick & (line == k)
-        vb[r, k * 10:(k + 1) * 10] = 0.0                       # 그 줄 위치
-        vb[r, 30 + k * 10:30 + (k + 1) * 10] = 0.0             # 그 줄 보임
-    vb[pick, 67] = (vb[pick, 67] + (torch.rand(int(pick.sum())) - .5) * .6).clamp(0, 1)   # 차선 신뢰도
-    return vb
+# [바꿈 2026-12-12 밤] 차선이 숫자 입력에서 빠져 옛 lane_dropout(차선 숫자 한 줄 지우기)은 없앴다.
+#   shortcut: 격자에서 선 한 줄을 지우는 흔들기는 아직 없음, 정지 판단이 선 보임에 끌려가는 일이 다시 보이면 넣는다
+
+
+# ■ 역할: 회차 데이터들(칸 번호 묶음, 숫자, 정답)에서 한 걸음씩 꺼내 격자를 그려 준다(학습 일꾼이 나눠 그림)
+class Steps(torch.utils.data.Dataset):
+    def __init__(self, data):
+        self.data = data
+        self.offs = np.cumsum([0] + [len(d[3]) for d in data])
+        self.cell = [np.r_[0, np.cumsum(d[1].sum(1))] for d in data]
+
+    def __len__(self):
+        return int(self.offs[-1])
+
+    def __getitem__(self, i):
+        k = np.searchsorted(self.offs, i, 'right') - 1
+        flat, n, v, y = self.data[k]
+        j = i - self.offs[k]
+        return torch.from_numpy(render(unpack(flat, n, j, self.cell[k])).astype(np.float16)), torch.from_numpy(v[j]), torch.from_numpy(y[j])
 
 
 def train(net, data, epochs, log, dup=None):
-    # [수정 2026-12-12] 회차별 배열을 합치지 않고 묶음마다 골라 쓴다. 합치면 잠깐 두 벌(103만 개에서 5.8GB)이 돼 메모리 부족으로 꺼졌다
-    gs, vs, ys = zip(*data)
-    offs = np.cumsum([0] + [len(y) for y in ys])
-    n = int(offs[-1])
-
-    def pick(parts, b, k):                                       # 전체 번호 b → 회차 k의 배열에서 꺼내 순서대로 이어 붙임
-        return torch.from_numpy(np.concatenate([parts[j][b[k == j] - offs[j]] for j in np.unique(k)]))
+    # data = 회차별 (칸 번호 flat, 걸음별 개수 n, 숫자, 정답). GPU가 있으면 GPU로 배운다(격자가 커져 CPU로는 회차당 몇 시간)
+    ds = Steps(data)
+    n = len(ds)
+    offs = ds.offs
     # dup=(회차, 배수): 그 회차부터의 데이터를 에폭마다 배수만큼 뽑는다(2026-12-12 사용자 결정: 차선 밖 물체 실패 기록 3배)
-    idx = np.arange(n) if dup is None else np.concatenate([np.arange(offs[min(dup[0], len(ys))])] + [np.arange(offs[min(dup[0], len(ys))], n)] * dup[1])
+    idx = np.arange(n) if dup is None else np.concatenate([np.arange(offs[min(dup[0], len(data))])] + [np.arange(offs[min(dup[0], len(data))], n)] * dup[1])
+    dev = 'cuda' if torch.cuda.is_available() else 'cpu'
+    net.to(dev)
     opt = torch.optim.AdamW(net.parameters(), 1e-3, weight_decay=1e-4)
     for ep in range(epochs):
-        perm, tot = np.random.permutation(idx), 0.0
-        for i in range(0, len(perm), 256):
-            b = np.sort(perm[i:i + 256])
-            k = np.searchsorted(offs, b, 'right') - 1
-            vb = lane_dropout(pick(vs, b, k))
-            loss = loss_fn(net(pick(gs, b, k), vb), pick(ys, b, k))
+        tot = 0.0
+        dl = torch.utils.data.DataLoader(ds, 256, sampler=np.random.permutation(idx).tolist(), num_workers=6)
+        for g, v, y in dl:
+            loss = loss_fn(net(g.to(dev), v.to(dev)), y.to(dev))
             opt.zero_grad()
             loss.backward()
             opt.step()
-            tot += loss.item() * len(b)
+            tot += loss.item() * len(y)
         if ep % 5 == 4 or ep == epochs - 1:
-            log(f'  에폭 {ep + 1}/{epochs} 손실 {tot / len(perm):.4f} ({n}개{"" if dup is None else f", 회차 {dup[0]}부터 {dup[1]}배"})')
+            log(f'  에폭 {ep + 1}/{epochs} 손실 {tot / len(idx):.4f} ({n}개{"" if dup is None else f", 회차 {dup[0]}부터 {dup[1]}배"})')
+    net.to('cpu')
 
 
 def main():
@@ -185,11 +194,11 @@ def main():
     net, data, start = None, [], 0
     if resume:
         sd = torch.load(os.path.join(out, 'model.pt'))
-        net = Net(sd['mlp.0.weight'].shape[1] - 512)
+        net = Net(sd['mlp.0.weight'].shape[1] - FEAT)
         net.load_state_dict(sd)
         while os.path.exists(os.path.join(out, f'round{start}.npz')):
             z = np.load(os.path.join(out, f'round{start}.npz'))
-            data.append((z['grid'].astype(np.uint8), z['vec'], z['y']))   # 격자는 0/1뿐 → 1바이트로(메모리 절반)
+            data.append((z['flat'], z['n'], z['vec'], z['y']))
             start += 1
         log(f'이어서: 회차 {start}개 데이터 {sum(len(d[2]) for d in data)}개, 그물 {out}/model.pt')
     with Pool(procs) as pool:
@@ -222,10 +231,11 @@ def main():
                 json.dump(old + [f + [r] for f in stuck], open(stf, 'w'))
                 log(f'  3회차 연속 실패해 다시 달리기에서 뺀 맵: {[f[0] for f in stuck]} (stuck_maps.json)')
             json.dump(later + [f for f in fails if f[3] < 3], open(failf, 'w'))
-            g, v, y = (np.concatenate(k) for k in zip(*[x[:3] for x in res]))
-            g = g.astype(np.uint8)                            # 격자는 0/1뿐 → 1바이트로(메모리 절반)
-            np.savez_compressed(os.path.join(out, f'round{r}.npz'), grid=g, vec=v, y=y)
-            data.append((g, v, y))                            # 회차별로 하나씩
+            flat = np.concatenate([x[0][0] for x in res])
+            cnt_ = np.concatenate([x[0][1] for x in res])
+            v, y = (np.concatenate(k) for k in zip(*[x[1:3] for x in res]))
+            np.savez_compressed(os.path.join(out, f'round{r}.npz'), flat=flat, n=cnt_, vec=v, y=y)
+            data.append((flat, cnt_, v, y))                   # 회차별로 하나씩(격자는 칸 번호로, 그림은 학습 때 그림)
             log(f'회차 {r}(정답 운전 비율 {beta}{", 어려운 맵" if HARD else ""}{"" if KICK else ", 확 꺾기 끔"}, 차선 밖 물체 {os.environ.get("CLUTTER", "1")}): 맵 {n_map}개, {len(y)}개 모음, 주행 결과 {dict(collections.Counter(x[3] for x in res))}, 실패 맵 다시 {len(again)}개')
             res = None                                        # 맵별 조각을 놓아 메모리를 비운다
             if net is None:
