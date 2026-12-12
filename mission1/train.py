@@ -300,10 +300,14 @@ def main():
     # ↑ 학습용: 변형을 입히고(--clean이면 끔) 순서를 섞는다.
     test = loader(Shots(src, test_rows, False), False)
     # ↑ 평가용: 변형 없이 밝기만 맞춘 사진.
-    opt = torch.optim.AdamW(model.parameters(), LR, weight_decay=1e-4)
+    cont = float(opt_val('cont')) if opt_val('cont') else None
+    # ↑ [추가 2026-12-13 사용자: 학습 중인 그물에 새 사진을 더해 이어 학습] --cont=<보폭>: 키우는 구간 없이 그 보폭에서 시작해 줄인다
+    #   (처음부터 키우면 이미 배운 값이 흔들림)
+    opt = torch.optim.AdamW(model.parameters(), cont or LR, weight_decay=1e-4)
     # ↑ 그물의 값을 조금씩 고치는 도구.
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, LR, total_steps=epochs * len(train), pct_start=0.1)
-    # ↑ 보폭을 처음 10% 동안 키웠다가 끝까지 천천히 줄인다.
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, cont or LR, total_steps=epochs * len(train),
+                                                **(dict(pct_start=1e-4, div_factor=1.0) if cont else dict(pct_start=0.1)))
+    # ↑ 보폭을 처음 10% 동안 키웠다가 끝까지 천천히 줄인다. --cont면 바로 줄이기 시작
     scaler = torch.amp.GradScaler(dev, enabled=dev == 'cuda')
     # ↑ 반정밀도 계산(AMP)에서 숫자가 너무 작아지지 않게 돕는 도구.
     for ep in range(1, epochs + 1):
