@@ -15,6 +15,7 @@ Gazebo가 시작 중이나 주행 중에 꺼지는 경우가 있다. 셸(특히 
 - **정리는 프로세스 그룹 전체**: launch만 죽이면 자식 노드(sender, camera_sim 등)가 고아로 남아 `/cmd_vel` 에 0을 섞는다.
   스크립트는 `setsid -w` 로 실행하고 `trap "...; kill -9 -- -\$\$" EXIT` 로 그룹 전체를 끈다.
   시험 시작 전·후에 `ps -eo pid,cmd | grep -E "simulation_sender|camera_sim|gzserver"` 로 남은 것이 없는지 확인한다.
+- **시험 중에는 학습을 일시정지**: 판단부·인지 학습이 GPU·CPU를 같이 쓰면 인지 노드가 초당 2장까지 떨어져 결과가 무의미해진다(2026-12-13). 시험 스크립트 시작 때 학습 프로세스 그룹을 `pkill -STOP -s <sid>`, `trap "pkill -CONT -s <sid>" EXIT`로 반드시 이어가게 한다. 끄지 말 것(판단부는 메모리 지킴이가 '연속 사라짐'으로 보고 포기함). 시험 결과에 인지 노드 초당 장수(8장 이상)를 함께 적는다.
 - **동시에 두 시뮬 실행 금지**: 서로 Gazebo를 꺼서 결과가 오염된다.
 - `gazebo` 명령에 `-p` 를 쓰지 않는다(로그 재생 옵션). ROS 파라미터는 `--ros-args --params-file` 로.
 - 모델·월드·YAML 수정 후 `colcon build --packages-select simulation_pkg` 하고, `install/` 쪽 파일이 바뀌었는지 `cmp` 로 확인한다(가끔 안 덮어씀).
