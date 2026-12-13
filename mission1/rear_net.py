@@ -7,7 +7,7 @@
 학습(저장소 루트, ROS 환경):
   timeout 36000 python3 -m mission1.rear_net train <저장 .pt> <에폭> <촬영 폴더 글롭>...   예: ~/cle53_data/m1_shots_rear_60000_*
 평가만: python3 -m mission1.rear_net eval <.pt> <촬영 폴더 글롭>...
-검증 장면 = 장면 번호 5개마다 하나(전방 학습과 같은 규칙), 학습에 안 씀."""
+검증 장면 = 장면 번호순 5개마다 하나(전방 train.py와 같은 나누기), 학습에 안 씀."""
 import glob
 import json
 import os
@@ -117,7 +117,7 @@ class Shots(Dataset):
 
 def load(globs):
     """촬영 폴더들 → (학습, 검증) 줄 목록. 줄마다 사진 경로·장면·자세·정답"""
-    tr_rows, va_rows = [], []
+    allr = []
     for f in sorted({f for g in globs for f in glob.glob(os.path.join(os.path.expanduser(g), 'samples.jsonl'))}):
         d = os.path.dirname(f)
         sc = {s['seed']: s for s in map(json.loads, open(os.path.join(d, 'scenes.jsonl')))}
@@ -125,9 +125,13 @@ def load(globs):
         for r in map(json.loads, open(f)):
             s = sc[r['scene']]
             tracks.setdefault(r['scene'], cached_track(s))
-            row = dict(path=os.path.join(d, r['img']), sc=s, pose=r['pose'], y=rear_truth(tracks[r['scene']], r['pose']))
-            (va_rows if r['scene'] % 5 == 4 else tr_rows).append(row)
-    return tr_rows, va_rows
+            if 'rear' not in r and 'shots_pair' in d + r['img']:
+                continue                                             # 짝 촬영인데 후방 기록이 없는 줄은 건너뜀
+            row = dict(path=os.path.join(d, r.get('rear', r['img'])), sc=s, pose=r['pose'], y=rear_truth(tracks[r['scene']], r['pose']))
+            allr.append(dict(row, scene=r['scene']))
+    val = set(sorted({r['scene'] for r in allr})[4::5])
+    # ↑ 전방 train.py와 같은 나누기: 장면 번호순 5개마다 하나를 평가로(같은 장면이 앞뒤 모두 평가에 들어가게)
+    return [r for r in allr if r['scene'] not in val], [r for r in allr if r['scene'] in val]
 
 
 def loss_fn(out, y):
