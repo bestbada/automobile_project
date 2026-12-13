@@ -23,7 +23,7 @@ import mission1.judge as judge
 from maps.trackgen import make_track
 from mission1.env import Mission1Env
 from mission1.expert import expert
-from mission1.bev import pack, render, unpack
+from mission1.bev import BEV_CELL, BEV_X, BEV_Y, cells, pack, render, unpack
 
 V_MAX = CFG['vehicle']['v_max']
 BETA = [1.0, 0.5, 0.25, 0.0]          # 회차별 정답 운전사가 직접 운전하는 비율(그 뒤 회차는 0)
@@ -108,6 +108,26 @@ def expert_stop(env):
     return nxt
 
 
+# [추가 2026-12-14 사용자] PERC_LAG=1: 학습 주행에 인지 지연. 판단 그물이 지연 없는 2D로만 배워, Gazebo(실제 인지 0.09~0.42초 늦음)에서
+#   차로 바꾸기가 늦고 약해져 장애물 옆 근접 실패(docs/mission1/추적/판단부_인지지연/). 판단 때 지연 걸음 수(0.1초)는 Gazebo 실측 비율.
+#   늦은 관측의 격자는 그때 실제 위치 → 지금 실제 위치로 옮김(판단 노드 기억이 찍은 시각 위치에 놓는 것과 같음). 정답(ys)은 지금 상태로 정답 운전사
+PERC_LAG = os.environ.get('PERC_LAG') == '1'
+LAG_P = {1: .02, 2: .54, 3: .39, 4: .05}
+
+
+def lag_obs(hist, obs, rng, state):
+    """hist = 최근 관측 [(실제 상태, 관측)…](끝이 지금), state['n'] = 지금까지 쌓은 관측 수, state['i'] = 마지막으로 쓴 관측의 번호(전체 기준).
+    지연 걸음 수를 뽑아 그만큼 전 관측을 지금 위치 기준으로 돌려준다. 한 번 쓴 관측보다 옛것으로는 돌아가지 않는다"""
+    k = int(rng.choice(list(LAG_P), p=list(LAG_P.values())))
+    n, base = state['n'], state['n'] - len(hist)
+    i = max(n - 1 - k, state.get('i', 0), base)
+    state['i'] = i
+    old_st, old = hist[i - base]
+    now = hist[-1][0]
+    moved = {c: cells(now.to_body(old_st.to_world((v.astype(float) + .5) * BEV_CELL + [BEV_X[0], BEV_Y[0]]))) for c, v in old['bev'].items()}
+    return dict(old, bev=moved, last=obs['last'], v_cmd=obs['v_cmd'], steer=obs['steer'])   # 속도·조향·직전 판단은 차 안 정보라 지금 값
+
+
 def rollout(args):
     seed, beta, state_dict, shake, *rest = args
     variant = (rest[0] if rest and rest[0] else ('hard' if HARD else None))   # 맵 변형(maps/track.yaml의 묶음 이름). 어려운 맵 기본은 hard
@@ -136,9 +156,16 @@ def rollout(args):
     else:
         obs, _ = env.reset(seed, make_track(seed, variant=variant) if variant else None)
     grids, vecs, ys, off, kick, trim = [], [], [], 0.0, 0.0, 0.0
+    lag = PERC_LAG and len(rest) > 1                   # 학습 주행만(평가는 이전 회차와 비교되게 그대로, REAL_ERR과 같음)
+    hist, lst = [], {}
     done = trunc = False
     while not (done or trunc):
-        g, v = features(obs)
+        if lag:
+            hist = (hist + [(env.vehicle.state, obs)])[-6:]
+            lst['n'] = lst.get('n', 0) + 1
+            g, v = features(lag_obs(hist, obs, rng, lst))
+        else:
+            g, v = features(obs)
         good = expert(env.vehicle.state, env.track, expert_stop(env))
         grids.append(g), vecs.append(v), ys.append(target(good))
         if net is None or rng.random() < beta:
@@ -182,6 +209,35 @@ def run_maps(pool, jobs, what):
 def evaluate(pool, state_dict, shake=False):
     r = run_maps(pool, [(s, 0.0, state_dict, 2 if shake else 0) for s in EVAL_SEEDS], '튼튼함 평가' if shake else '평가')
     return collections.Counter(x[3] for x in r), [(s, x[3]) for s, x in zip(EVAL_SEEDS, r) if x[3] != 'finish']
+
+
+# [추가 2026-12-14 사용자] 회차마다 공식 배치 A·B를 인지 지연(학습 주행과 같은 실측 비율)으로 그물 혼자 달린다. 빨강→5초→초록.
+#   평가 맵 100개는 이전 회차와 비교되게 지연 없이 두고, 지연에 강해졌는지는 이걸로 본다(Gazebo 장애물 3 근접 실패가 2D에서도 재현됨)
+def official_lag(args):
+    from maps.track import StopLine
+    from maps.trackgen import official_track
+    from mission1.judge import clearance
+    layout, seed, state_dict = args
+    torch.set_num_threads(1)
+    net = Net(state_dict['mlp.0.weight'].shape[1] - FEAT); net.load_state_dict(state_dict); net.eval()
+    tr = official_track(layout)
+    tr.stops = [StopLine(t.s, t.kind, t.zone_len, t.crosswalk_len, ('red', 'green'), 5.0) if t.kind == 'light' else t for t in tr.stops]
+    env = Mission1Env(); obs, _ = env.reset(seed, tr)
+    rng, hist, lst, clear = np.random.default_rng([seed, 6]), [], {}, [np.inf] * len(tr.obstacles)
+    done = trunc = False
+    while not (done or trunc):
+        hist = (hist + [(env.vehicle.state, obs)])[-6:]
+        lst['n'] = lst.get('n', 0) + 1
+        obs, _, done, trunc, _ = env.step(decide_step(net, *features(lag_obs(hist, obs, rng, lst))))
+        clear = [min(c, clearance(env.vehicle.state, o.poly)) for c, o in zip(clear, tr.obstacles)]
+    return layout, env.judge.result, [round(100 * c, 1) for c in clear]
+
+
+def official_lag_eval(pool, state_dict, n=3):
+    res = list(pool.imap(official_lag, [(L, 9700 + k, state_dict) for L in 'AB' for k in range(n)]))
+    cnt = collections.Counter(x[1] for x in res)
+    low = {L: [min(x[2][i] for x in res if x[0] == L) for i in range(len(res[0][2]))] for L in 'AB'}
+    return cnt, low
 
 
 # [바꿈 2026-12-12 밤] 차선이 숫자 입력에서 빠져 옛 lane_dropout(차선 숫자 한 줄 지우기)은 없앴다.
@@ -337,6 +393,8 @@ def main():
             # 튼튼함 평가: 같은 맵에 확 꺾기를 켜고. 자동 스크립트가 읽는 위 줄과 문구가 겹치지 않게 한다
             cnt, fails = evaluate(pool, net.state_dict(), shake=True)
             log(f'  튼튼함(확 꺾기 켬, 같은 맵 {len(EVAL_SEEDS)}개): {dict(cnt)}  실패 {fails}')
+            cnt, low = official_lag_eval(pool, net.state_dict())
+            log(f'  공식 배치 지연 시험(인지 0.1~0.4초 늦음, A·B 각 3번, 그물 혼자): {dict(cnt)}  장애물별 가장 좁은 간격(cm) {low}')
 
 
 if __name__ == '__main__':
