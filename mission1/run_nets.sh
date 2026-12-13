@@ -19,6 +19,23 @@ if [ "${LIGHT:-green}" != old ]; then
   python3 -c "from mission1.scene import test_world; import sys; sys.stdout.write(test_world(open('install/simulation_pkg/share/simulation_pkg/worlds/$W').read(), '${LIGHT:-green}'))" > $OUT/world.world || exit 1
   W=$OUT/world.world
 fi
+# [추가 2026-12-13] WORLD_1X=1이면 월드 조명을 1배로(배경광·해·천장 조명·햇빛 조각 ÷0.35, 켜진 신호등은 색이 안 바뀌게 가장 큰 값이 1이 될 때까지). 사용자: 생 Gazebo 시험
+if [ "${WORLD_1X:-0}" = 1 ]; then
+  [ -f "$W" ] || W=install/simulation_pkg/share/simulation_pkg/worlds/$W
+  python3 - "$W" > $OUT/world_1x.world <<'PYEOF' || exit 1
+import re, sys
+s, K = open(sys.argv[1]).read(), 0.35
+def up(m, lamp=False):
+    v = [float(x) for x in m.group(2).split()]
+    k = min(1 / K, 1 / max(v[:3])) if lamp else 1 / K
+    return m.group(1) + ' '.join(f'{min(x * k, 1.0):.4g}' for x in v[:3]) + f' {v[3]:g}' + m.group(3)
+s = re.sub(r'(<scene>\s*<ambient>)([^<]*)(</ambient>)', up, s, count=1)
+s = re.sub(r'<light .*?</light>', lambda b: re.sub(r'(<(?:diffuse|specular)>)([^<]*)(</(?:diffuse|specular)>)', up, b.group(0)), s, flags=re.S)
+s = re.sub(r'(<emissive>)([^<]*)(</emissive>)', lambda m: up(m, lamp=True), s)
+sys.stdout.write(s)
+PYEOF
+  W=$OUT/world_1x.world
+fi
 ros2 launch simulation_pkg cle53_test.launch.py world:=$W viewer:=false gui:=${GUI:-true} model:=$OUT/model.sdf > $OUT/launch.log 2>&1 &
 for i in $(seq 60); do timeout 3 ros2 topic echo --once /ego_pose > /dev/null 2>&1 && break; sleep 1; done
 export CAM_TOPIC=${CAM_TOPIC:-/camera/image_sim}   # 학습 사진과 같은 입력(perception_node.py 주석)

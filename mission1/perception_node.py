@@ -33,6 +33,8 @@ from rear_lane import rear_lane  # noqa: E402
 #   /camera/image_raw는 camera_sim_node가 자동노출·번짐을 이미 입힌 사진이라 brighten을 한 번 더 하면 초록 램프가 하얗게 날아가
 #   그물이 빨강으로 읽었다(Gazebo 합친 시험 1·2회). Gazebo 시험은 CAM_TOPIC=/camera/image_sim, 실차는 기본값(드라이버가 image_raw)
 CAM_TOPIC = os.environ.get('CAM_TOPIC', '/camera/image_raw')
+# [추가 2026-12-13] BRIGHTEN=0이면 밝기 보정 없이 카메라 사진을 그대로 그물에 넣는다(밝기 1배 생 Gazebo 시험, 사용자). 기본은 보정 켬
+BRIGHTEN = os.environ.get('BRIGHTEN', '1') != '0'
 
 
 def to_bgr(m):
@@ -77,7 +79,7 @@ class PerceptionNode(Node):
         us[us > 4.0] = 0.0                      # 학습 때와 같게: 못 잰 값(4m 초과)은 0
         f = lambda v: torch.tensor(v[None], dtype=torch.float32, device=self.dev)
         with torch.no_grad():
-            raw = self.net(prep(brighten(to_bgr(m)))[None].to(self.dev), f(scan), f(us))
+            raw = self.net(prep(brighten(to_bgr(m)) if BRIGHTEN else to_bgr(m))[None].to(self.dev), f(scan), f(us))
         out = to_output(raw)
         out.rear_lane[:] = self.rear
         src = net_cells(raw['bev'][0].float().sigmoid().cpu().numpy())
