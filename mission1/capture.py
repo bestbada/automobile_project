@@ -1,5 +1,5 @@
 """인지부 학습 사진 촬영: Gazebo에서 차를 순간이동시키며 카메라·라이다·초음파를 저장한다(주행하지 않으므로 슬립과 무관).
-사용(저장소 루트, ROS 환경): timeout 600 python3 -m mission1.capture <저장 폴더> [장면 수=10] [장면당 장수=10] [첫 시드=0] [월드=track_real_noon] [--hard] [--people] [--focus=curve|occl|light]
+사용(저장소 루트, ROS 환경): timeout 600 python3 -m mission1.capture <저장 폴더> [장면 수=10] [장면당 장수=10] [첫 시드=0] [월드=track_real_noon] [--hard] [--people] [--focus=curve|occl|light] [--spots=<gz_failures 폴더>(장면 수는 무시, 월드가 같은 실패 장면마다)]
 저장: img/*.png(밝기 보정 전 원본), samples.jsonl(한 줄 = 사진 한 장), scenes.jsonl(장면). 정답은 labels.py가 나중에 계산"""
 import json
 # ↑ 촬영 기록을 JSON(글자로 된 표) 형식으로 저장하는 데 쓴다.
@@ -126,6 +126,37 @@ def sample_pose(rng, tr, focus=None):
             # ↑ 모든 장애물과 5cm 넘게 떨어져 있으면(안 겹치면) 아래를 실행한다.
             return st
             # ↑ 이 위치를 촬영 위치로 확정해 돌려준다.
+
+
+# ■ 역할: [추가 2026-12-13 사용자] Gazebo 시험에서 인지가 틀린 장면 주변 촬영(--spots=<gz_failures 폴더>).
+#   gz_failures가 남긴 장면(공식 배치·신호 상태·장애물·사람·해)과 틀린 사진의 차 위치를 그대로 쓰고,
+#   위치를 앞뒤 ±1.0m·좌우 ±10cm·방향 ±5° 흔들어 찍는다. 같은 월드(인자)의 장면만. 해는 기록한 방향, 세기 ×0.8~1.2
+def load_spots(path, world):
+    """path: gz_failures 폴더 또는 그것을 묶은 목록 파일(.jsonl, 줄마다 scene·pose·img, mission1/spots_export.py)"""
+    if os.path.isfile(path):
+        rows = [json.loads(l) for l in open(path)]
+        return [(r['scene'], r['pose'], r['img']) for r in rows if r['scene'].get('world') == world]
+    sc = {json.loads(l)['seed']: json.loads(l) for l in open(os.path.join(path, 'scenes.jsonl'))}
+    rows = [json.loads(l) for l in open(os.path.join(path, 'samples.jsonl'))]
+    return [(sc[r['scene']], r['pose'], r['img']) for r in rows if sc[r['scene']].get('world') == world]
+
+
+def jitter_pose(rng, pose, tr, scene):
+    for _ in range(200):
+        a, b = rng.uniform(-1.0, 1.0), rng.uniform(-.1, .1)
+        x = pose[0] + a * np.cos(pose[2]) - b * np.sin(pose[2]); y = pose[1] + a * np.sin(pose[2]) + b * np.cos(pose[2])
+        st = VehicleState(float(x), float(y), float(pose[2] + rng.uniform(-1, 1) * np.radians(5)))
+        if all(clearance(st, o.poly) > .05 for o in tr.obstacles) and clear_of_people(st, scene):
+            return st
+    return VehicleState(*map(float, pose))                                   # 다 막히면 원래 위치(그 사진은 실제로 거기서 찍힘)
+
+
+def set_sun_fixed(rng, rec):
+    kw = dict(direction=tuple(rec['direction']), diffuse=tuple(c * rng.uniform(.8, 1.2) for c in rec['diffuse']))
+    subprocess.run(['gz', 'topic', '-p', '/gazebo/default/light/modify', '-m', light_msg('sun_light', **kw)], check=True, timeout=10)
+    for k in range(set_light.N_PATCH):
+        set_patch(k, None)                                                   # 바닥 햇빛 조각 숨김(시험 월드에 없음)
+    return dict(kw, direction=list(kw['direction']), diffuse=list(kw['diffuse']))
 
 
 # ■ 역할: 촬영용 차의 초음파가 바닥을 장애물로 착각하지 않게 한다(위쪽 절반만 쏘게 함).
@@ -327,6 +358,7 @@ def main():
     global FOCUS
     FOCUS = next((x.split('=', 1)[1] for x in sys.argv if x.startswith('--focus=')), None)   # curve, occl: 차선 어려운 장면, light: 신호등 앞
     set_light.ELEV = (10, 75)                                                # 2026-12-12 사용자: 대회장 조건 모르니 해 고도를 넓게(원래 10~60)
+    SPOTS = next((x.split('=', 1)[1] for x in sys.argv if x.startswith('--spots=')), None)   # 시험 실패 장면 주변 촬영
     hard = '--hard' in sys.argv                                              # 어려운 맵 장면(90도 꺾임·연속 S자 바닥 그림)
     a = [x for x in sys.argv[1:] if not x.startswith('--')]        # --hard, --people 은 옵션
     # ↑ 프로그램 이름을 뺀 명령줄 인자 목록을 a에 담는다.
@@ -372,16 +404,19 @@ def main():
         # ↑ scenes.jsonl과 samples.jsonl 두 파일을 쓰기로 연다. buffering=1은 한 줄 쓸 때마다 바로 저장한다는 뜻이다.
         t0 = time.time()
         # ↑ 시작 시각(경과 시간 출력용).
+        spots = load_spots(SPOTS, world) if SPOTS else None
+        if spots is not None:
+            n_scene = len(spots); print(f'실패 장면 {n_scene}개({world}) 주변 촬영', flush=True)
         for seed in range(seed0, seed0 + n_scene):
             # ↑ 첫 시드부터 장면 수만큼 시드를 하나씩 꺼낸다(시드 1개 = 장면 1개).
-            scene, rng = (make_hard_scene if hard else make_scene)(seed), np.random.default_rng([seed, 11])
+            scene, rng = (make_hard_scene if hard else make_scene)(seed) if spots is None else dict(spots[seed - seed0][0], seed=seed), np.random.default_rng([seed, 11])
             scene['lamp_v'] = 3
             # ↑ [추가 2026-12-13] 신호등 모양 판(2 = 크기 무작위 + 실물 모양, 3 = + 트러스 기둥·가로대, 원통 챙(scene._gantry)).
             #   학습 데이터를 합칠 때 이 표시가 없는 장면의 신호등 사진은 뺀다(사용자 결정: 옛 신호등 사진은 학습에서 제외)
             if FOCUS == 'light' and all(t['state'] == 'none' for t in scene['stops']):
                 scene['stops'][0]['state'] = str(np.random.default_rng([seed, 37]).choice(['red', 'green', 'yellow'], p=[.4, .4, .2]))
                 # ↑ [추가 2026-12-13] 신호등 전용 촬영인데 신호등이 모두 '없음'인 장면은 첫 정지선에 불을 켠다(아니면 아무 데나 찍힘)
-            if '--people' in sys.argv:                                       # 차선 밖 사람(관객·감독관). 어려운 장면은 바닥 그림 안에만
+            if '--people' in sys.argv and spots is None:                                       # 차선 밖 사람(관객·감독관). 어려운 장면은 바닥 그림 안에만
                 add_people(scene, scene_track(scene), np.random.default_rng([seed, 13]), (0.0, 0.0, 9.0) if hard else None)
             if hard:                                                         # 어려운 맵 바닥 그림을 공식 바닥 위에 깐다
                 floors.pop(seed).result()                                    # 미리 그리기가 끝날 때까지 기다림(반쯤 쓴 그림을 올리지 않게)
@@ -389,7 +424,9 @@ def main():
             # ↑ 장면을 만들고, 촬영용 난수 생성기를 만든다. 11은 장면용 7과 구분하려고 붙인 값으로 보이며 임의로 정한 값이다.
             node.add(f'scene_{seed}', scene_sdf(scene, f'scene_{seed}'))
             # ↑ 장면(장애물·신호등·흰 선)을 SDF 설명서로 바꿔 Gazebo에 올린다.
-            scene.update(world=world, sun=set_sun(rng))
+            scene.update(world=world, sun=set_sun(rng) if spots is None else set_sun_fixed(rng, spots[seed - seed0][0]['sun']))
+            if spots is not None:
+                scene['from_img'] = spots[seed - seed0][2]                    # 어느 실패 사진 주변인지
             # ↑ 햇빛을 무작위로 바꾸고, 월드 이름과 햇빛 정보를 장면 표에 덧붙인다.
             fs.write(json.dumps(scene) + '\n')
             # ↑ 장면 표를 JSON 한 줄로 scenes.jsonl에 저장한다.
@@ -401,6 +438,13 @@ def main():
                     # ↑ Gazebo 프로세스가 끝났는지 확인한다(poll()이 None이 아니면 이미 꺼진 것).
                     raise RuntimeError('Gazebo가 꺼짐: gazebo.log 확인')
                     # ↑ Gazebo가 꺼졌다는 오류를 내고 중단한다. 원인은 gazebo.log에서 본다.
+                if spots is not None:
+                    st = jitter_pose(rng, spots[seed - seed0][1], tr, scene)
+                    img, pose, scan, us = node.shoot(st)
+                    name = f'img/{seed:05d}_{k:03d}.png'
+                    cv2.imwrite(os.path.join(out, name), img)
+                    fm.write(json.dumps(dict(img=name, pose=pose, scan=scan, us=us, scene=seed)) + '\n')
+                    continue
                 st, focus = sample_pose(rng, tr, FOCUS), FOCUS
                 for tries in range(1000):                                    # 어려운 장면은 바닥 그림 가운데에서만 찍는다
                     if (not hard or in_box(st)) and clear_of_people(st, scene) and \
