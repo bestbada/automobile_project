@@ -94,6 +94,17 @@ def visible(dist, h=P['obstacle_height']):
     return ok | ((SENSOR >= 2) & (dist > P['ultrasonic_range'][0]) & (dist < P['ultrasonic_range'][1]))
 
 
+# [추가 2026-12-13 사용자] 실제 인지 오류 흉내(학습 주행만, decide.rollout이 켬). Gazebo 재비교에서 본 인지 실수를 일부러 더 자주(사용자 결정):
+#   hard2 실패 사진 비율 약 2%(장애물 0.9%, 차선 5cm 0.7%, 신호 0.4%) → 여기선 선 한 줄이 틀리는 시간 약 8%, 장애물 놓침 약 2.5%.
+#   한 번 틀리면 잠깐 이어진다(실제 실수도 몇 장 연속). 정답 운전사는 진짜 상태를 보므로, 그물은 틀린 인지 속에서 바르게 가는 법을 배운다.
+#   빼둔 것: 없는 초록불(헛보임)은 판단부가 한 장면만 보고 진짜와 가를 방법이 없어 인지·기억(memory._light 두 번 연속) 쪽에서 막는다
+REAL_ERR = False
+ERR = dict(lane_p=0.004, lane_dur=(0.3, 1.5), lane_shift=(0.05, 0.12), lane_drop=0.4,   # 선 한 줄: 걸음당 시작 확률, 이어지는 초, 밀림(m), 그중 아예 안 보임 비율
+           obs_p=0.005, obs_dur=(0.2, 0.8),                                            # 장애물 새로 못 봄(기억한 점은 남음)
+           light_p=0.3, light_extra=(0.3, 1.0),                                        # 신호 바뀜을 더 늦게 앎(확률, 더 늦는 초)
+           conf_sd=0.2, conf_rand=0.1)                                                 # 차선 신뢰도 흔들기(잡음 표준편차, 아예 무작위 값 비율)
+
+
 class FakePerception:
     def __init__(self, track, rng, noise=True):
         self.tr, self.rng, self.k = track, rng, float(noise)
@@ -102,6 +113,18 @@ class FakePerception:
         self.stop = None                 # 화면에서 사라진 정지선 추적: [다음 정지선 거리, 오차]
         self.light = [NONE, NONE, 0.0]   # 내보내는 값, 바뀔 값, 바뀔 시각
         self.clutter, self.walker = make_clutter(track, rng) if noise else ([], None)   # 차선 밖 물체(판단부는 무시해야 함)
+        self.err, self.bursts = bool(noise) and REAL_ERR, {}
+
+    # ■ 역할: 이어지는 인지 실수. 진행 중이면 그 값, 아니면 확률 p로 새로 시작(dur초 동안 make()의 값), 없으면 None
+    def burst(self, key, t, p, dur, make):
+        e = self.bursts.get(key)
+        if e is not None and t < e[0]:
+            return e[1]
+        self.bursts.pop(key, None)
+        if self.err and self.rng.random() < p:
+            self.bursts[key] = (t + self.rng.uniform(*dur), make())
+            return self.bursts[key][1]
+        return None
 
     # ■ 역할: 감독관 위치(월드 다각형). 차와 같이 움직이며 앞뒤 위치가 천천히 바뀐다. 다른 도로 구간과 겹치면 None
     def walker_poly(self, state):
@@ -150,6 +173,8 @@ class FakePerception:
 
     def occupancy(self, state, t):
         pts = state.to_world(self.obstacle_points(state))
+        if self.burst('obs', t, ERR['obs_p'], ERR['obs_dur'], lambda: True):
+            pts = pts[:0]                                    # 실제 인지 오류: 이번에 본 장애물을 놓침
         self.mem = np.vstack([self.mem[self.mem[:, 2] > t - P['memory']], np.c_[pts, np.full(len(pts), t)]])
         g = np.zeros(GRID_SHAPE, np.float32)
         p = state.to_body(self.mem[:, :2])
@@ -202,7 +227,8 @@ class FakePerception:
         else:
             self.stop = None
         if true_light != self.light[1]:
-            self.light[1:] = [true_light, t + self.k * self.rng.uniform(*P['light_delay'])]
+            late = self.rng.uniform(*ERR['light_extra']) if self.err and self.rng.random() < ERR['light_p'] else 0.0
+            self.light[1:] = [true_light, t + self.k * self.rng.uniform(*P['light_delay']) + late]
         if t >= self.light[2]:
             self.light[0] = self.light[1]
         out.light_state = int(self.light[0])
@@ -234,10 +260,15 @@ class FakePerception:
         seen = []
         lr = (3, 1) if self.k and self.rng.random() < n['type_error'] else (1, 3)
         # ↑ 가끔(type_error) 왼쪽·오른쪽 실선을 뒤바꿔 칠한다: 인지부가 실선 하나만 볼 때 헷갈리는 실수 흉내
-        for ch, d in ((lr[0], tr.lane_pitch), (2, 0.0), (lr[1], -tr.lane_pitch)):
+        for j, (ch, d) in enumerate(((lr[0], tr.lane_pitch), (2, 0.0), (lr[1], -tr.lane_pitch))):
             if self.k and self.rng.random() < n['drop_line']:
                 continue
-            off = d + self.k * (self.rng.normal(0, n['line']) + self.rng.normal(0, n['point'] / 2, len(c)))
+            e = self.burst(('lane', j), t, ERR['lane_p'], ERR['lane_dur'],
+                           lambda: 'drop' if self.rng.random() < ERR['lane_drop'] else self.rng.choice([-1, 1]) * self.rng.uniform(*ERR['lane_shift']))
+            if e == 'drop':
+                continue                                     # 실제 인지 오류: 선 한 줄을 잠깐 못 봄
+            off = d + (e or 0.0) + self.k * (self.rng.normal(0, n['line']) + self.rng.normal(0, n['point'] / 2, len(c)))
+            # ↑ e = 실제 인지 오류: 선 한 줄이 5~12cm 통째로 밀림
             # ↑ 선마다 이번 걸음 오차(통째로 밀림) + 점마다 작은 오차
             seen.append((ch, c + off[:, None] * nr if np.ndim(off) else c + off * nr))
         for st in tr.stops:
@@ -279,6 +310,8 @@ class FakePerception:
         out.occ_grid = self.occupancy(state, t)
         self.bev(state, t)
         out.conf[:] = [out.lane_vis.mean(), out.stopline_exists, out.light_state != NONE, 1.0]
+        if self.err:                                          # 신뢰도 흔들기: 판단부가 차선 신뢰도 숫자에 덜 기대게(추적: r17 배치 A에서 지우면 10→3/10)
+            out.conf[0] = self.rng.uniform(0, 1) if self.rng.random() < ERR['conf_rand'] else np.clip(out.conf[0] + self.rng.normal(0, ERR['conf_sd']), 0, 1)
         return out
 
 

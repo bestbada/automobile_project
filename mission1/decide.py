@@ -119,6 +119,8 @@ def rollout(args):
                 np.concatenate([x[1] for x in parts]), np.concatenate([x[2] for x in parts]), bad[0] if bad else 'finish')
     import mission1.fake_perception as fpm
     fpm.NEAR_OBS = rest[1] if len(rest) > 1 else 0.0           # 장애물 옆 차선 밖 물체(학습 주행 3개 중 1개, 2026-12-12)
+    fpm.REAL_ERR = os.environ.get('REAL_ERR') == '1' and len(rest) > 1
+    # ↑ [추가 2026-12-13 사용자] 실제 인지 오류 흉내(fake_perception.ERR)는 학습 주행만. 평가(맵 100·튼튼함·실패 지점)는 그대로 두어 이전 회차와 비교되게
     torch.set_num_threads(1)
     rng = np.random.default_rng([seed, 5])
     net = None
