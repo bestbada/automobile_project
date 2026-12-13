@@ -46,6 +46,23 @@ def render(src):
     return out
 
 
+# ■ 역할: [추가 2026-12-13] 인지 그물 격자 확률(5, 180, 200) → 판단부에 줄 칸 번호. 장애물은 0.5 넘는 칸 그대로.
+#   선·정지선은 그물이 정답 띠(약 3칸)를 그대로 흉내 내므로, 그대로 주면 render가 한 번 더 흐려 2.0배 굵어진다
+#   (2D 판단부 학습은 1칸짜리 점을 받았음). → 띠를 한 칸씩 깎고, 깎다 통째로 사라진 가는 부분은 되살린다.
+#   e220 검증 200장: render 뒤 굵기 2.01배 → 1.10배, 정답 띠 재현 99.7 → 99.2%
+_CROSS = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+
+
+def net_cells(prob):
+    out = {CHANNELS[0]: np.argwhere(prob[0] > 0.5).astype(np.uint8)}
+    for c in range(1, len(CHANNELS)):
+        m = (prob[c] > 0.5).astype(np.uint8)
+        e = cv2.erode(m, _CROSS)
+        keep = e | (m & (cv2.dilate(e, np.ones((5, 5), np.uint8)) == 0))
+        out[CHANNELS[c]] = np.argwhere(keep > 0).astype(np.uint8)
+    return out
+
+
 # ■ 역할: 걸음마다 바뀌는 길이의 칸 번호들을 한 배열로 묶어 저장/꺼내기(회차 데이터 파일용)
 def pack(srcs):
     n = np.array([[len(s.get(k, ())) for k in CHANNELS] for s in srcs], np.int32)

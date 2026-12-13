@@ -14,6 +14,7 @@ import numpy as np
 
 from common.interfaces import CELL, GRID_SHAPE, GRID_X, GRID_Y, NONE, PerceptionOutput, VehicleState
 # ↑ 격자 크기, '신호 없음' 값, AI 답 양식, 차 위치 양식.
+from mission1.bev import BEV_CELL, BEV_X, BEV_Y, CHANNELS, cells
 from mission1.fake_perception import FRONT, P
 # ↑ 뒷바퀴 축에서 차 앞끝까지 거리, 센서 설정표.
 
@@ -60,6 +61,20 @@ class Memory:
         self.seen_t = 0.0
         # ↑ 정지선을 마지막으로 눈으로 본 시각.
         self.light, self.last_raw = NONE, NONE
+        self.bev_pts = np.zeros((0, 4))     # [추가 2026-12-13 격자 형식] 본 격자 칸: 월드 x, y, 채널 번호(CHANNELS 순서), 본 시각
+
+    # ■ 역할: [추가 2026-12-13 격자 형식] 인지 격자(채널별 칸 번호)를 지금 추정 위치 기준으로 월드에 놓고 3초 기억한다.
+    #   2D 가짜 인지(fake_perception.occupancy·bev)와 같은 방식: 장애물·선·정지선 모두 본 자리를 기억해, 카메라가 못 보는 차 옆·뒤에도 남는다.
+    #   위치는 update()가 마지막으로 갱신한 값(판단 주기 0.1초 사이에 온 사진은 최대 0.1초 늦은 위치로 놓임)
+    def add_bev(self, src, t):
+        add = [np.c_[self.me.to_world((src[k] + 0.5) * BEV_CELL + [BEV_X[0], BEV_Y[0]]), np.full(len(src[k]), c), np.full(len(src[k]), t)]
+               for c, k in enumerate(CHANNELS) if len(src.get(k, ()))]
+        self.bev_pts = np.vstack([self.bev_pts[self.bev_pts[:, 3] > t - P['memory']]] + add)
+
+    # ■ 역할: 기억한 격자 칸 → 지금 차 기준 칸 번호(판단 그물 입력, bev.render로 그림)
+    def bev_src(self):
+        b = self.me.to_body(self.bev_pts[:, :2])
+        return {k: cells(b[self.bev_pts[:, 2] == c]) for c, k in enumerate(CHANNELS)}
         # ↑ 믿고 있는 신호등 색과, 바로 전 사진에서 본 색.
 
     # ■ 역할: AI의 답 + 움직인 거리 → 기억을 더한 답.

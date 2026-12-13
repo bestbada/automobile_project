@@ -6,12 +6,18 @@
 PERC=$1; DEC=$2; W=${3:-track_real_noon.world}; TO=${4:-300}; OUT=${OUT:-/tmp/mission1_nets}
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"; mkdir -p $OUT
 pgrep -x gzserver > /dev/null && { echo "이미 Gazebo가 켜져 있음"; exit 1; }
-trap 'killall -9 -q gzserver gzclient; kill -9 -- -$$' EXIT
+[ -z "$NETS_SETSID" ] && exec env NETS_SETSID=1 setsid -w bash "$0" "$@"   # 늘 새 세션에서(아래 정리가 부른 쪽 셸을 끄지 않게)
+SID=$(ps -o sid= -p $$ | tr -d ' ')
+trap 'killall -9 -q gzserver gzclient; pkill -9 -s $SID' EXIT
+# ↑ [수정 2026-12-13] 이유: timeout 등이 프로세스 그룹을 따로 만들어 'kill -- -$$'가 노드(인지·판단·sender·camera_sim)에 안 닿고 고아로 남았다
+#   → 같은 세션 전체를 끈다(setsid -w로 실행할 것)
 source /opt/ros/humble/setup.bash; source install/setup.bash
 # 초음파가 바닥을 맞히지 않는 차 모델(학습 사진을 찍을 때와 같음, capture.us_no_floor)
 python3 -c "from mission1.capture import us_no_floor, PKG; import os; print(us_no_floor(open(os.path.join(PKG, 'models/cle53/model.sdf')).read()))" > $OUT/model.sdf
 ros2 launch simulation_pkg cle53_test.launch.py world:=$W viewer:=false gui:=${GUI:-true} model:=$OUT/model.sdf > $OUT/launch.log 2>&1 &
 for i in $(seq 60); do timeout 3 ros2 topic echo --once /ego_pose > /dev/null 2>&1 && break; sleep 1; done
+export CAM_TOPIC=${CAM_TOPIC:-/camera/image_sim}   # 학습 사진과 같은 입력(perception_node.py 주석)
 python3 -u -m mission1.perception_node $PERC > $OUT/perception.log 2>&1 &
+[ "${GUI:-true}" = true ] && python3 -u -m mission1.nets_view > $OUT/view.log 2>&1 &   # 왼쪽 위 인지 격자, 왼쪽 아래 전방·후방 카메라
 NETS_LOG=$OUT/decision_rec.npy python3 -u -m mission1.decision_node $DEC --ros-args -p use_sim_time:=true > $OUT/decision.log 2>&1 &
 timeout $((TO + 120)) python3 -u -m mission1.gz_judge $OUT/nets.csv ${LAPS:-2} $TO
