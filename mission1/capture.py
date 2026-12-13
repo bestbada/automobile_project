@@ -51,7 +51,7 @@ from mission1.scene import add_people, make_scene, scene_sdf, scene_track
 sys.path.insert(0, os.path.join(ROOT, 'scripts/cle53_expert'))
 # ↑ 파이썬이 파일을 찾는 폴더 목록에 scripts/cle53_expert를 더한다. 바로 아래 set_light를 가져오기 위해서다.
 import set_light  # noqa: E402
-from set_light import light_msg, random_sun, set_patch  # noqa: E402
+from set_light import light_msg, random_sun, set_patch, sun  # noqa: E402
 FOCUS = None                                                                 # 촬영 위치 몰기(main에서 --focus=로 정함)
 import socket  # noqa: E402
 from concurrent.futures import ProcessPoolExecutor  # noqa: E402
@@ -274,6 +274,11 @@ def set_sun(rng):
     # ↑ rng=numpy 난수 생성기.
     """햇빛 방향·세기와 바닥 햇빛 조각을 무작위로"""
     info, kw, patches = random_sun(random.Random(int(rng.integers(1 << 30))))
+    if os.environ.get('SUN_AZ'):
+        r2 = random.Random(int(rng.integers(1 << 30)))
+        e, az = r2.uniform(*map(float, os.environ['SUN_EL'].split())), r2.uniform(*map(float, os.environ['SUN_AZ'].split()))
+        kw['direction'] = sun(e, az, 1.0)['direction']; info.update(elev=round(e, 1), azim=round(az, 1))
+        # ↑ [추가 2026-12-13 사용자] SUN_AZ="155 205" SUN_EL="5 25"면 해 방위·고도를 그 범위에서 무작위(역광 신호 장면). 세기·색은 원래 무작위 그대로
     # ↑ 햇빛 설정을 뽑는다. numpy 난수에서 정수 시드를 하나 뽑아(1<<30 = 약 10억 미만) 파이썬 난수기를 만들어 건넨다.
     # ↑ 결과: 요약 표, 햇빛 인자, 바닥 햇빛 조각 목록.
     subprocess.run(['gz', 'topic', '-p', '/gazebo/default/light/modify', '-m', light_msg('sun_light', **kw)], check=True, timeout=10)
