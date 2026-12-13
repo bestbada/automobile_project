@@ -263,7 +263,10 @@ def main():
             flat = np.concatenate([x[0][0] for x in res])
             cnt_ = np.concatenate([x[0][1] for x in res])
             v, y = (np.concatenate(k) for k in zip(*[x[1:3] for x in res]))
-            np.savez_compressed(os.path.join(out, f'round{r}.npz'), flat=flat, n=cnt_, vec=v, y=y)
+            tmp = os.path.join(out, f'round{r}.tmp.npz')
+            np.savez_compressed(tmp, flat=flat, n=cnt_, vec=v, y=y)
+            os.replace(tmp, os.path.join(out, f'round{r}.npz'))
+            # ↑ [수정 2026-12-13] 이유: 메모리 지킴이가 쓰는 도중의 round{r}.npz를 '저장 끝'으로 보고 재시작해 반쪽 파일로 --resume이 깨짐 → 다 쓴 뒤 이름 바꿈
             del flat, cnt_                                    # 메모리에서 놓고 디스크 배열로 다시 연다
             data.append(load_round(out, r))                   # 회차별로 하나씩(격자는 칸 번호로, 그림은 학습 때 그림)
             log(f'회차 {r}(정답 운전 비율 {beta}{", 어려운 맵" if HARD else ""}{"" if KICK else ", 확 꺾기 끔"}, 차선 밖 물체 {os.environ.get("CLUTTER", "1")}): 맵 {n_map}개, {len(y)}개 모음, 주행 결과 {dict(collections.Counter(x[3] for x in res))}, 실패 맵 다시 {len(again)}개')
