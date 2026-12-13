@@ -19,6 +19,7 @@ from mission1.fake_perception import FRONT, P
 # ↑ 뒷바퀴 축에서 차 앞끝까지 거리, 센서 설정표.
 
 NEAR = P['camera']['floor'][0] - FRONT + 0.3
+HIDE = P['camera']['floor'][0] - FRONT + 0.1   # [추가 2026-12-13] 이보다 가까운 정지선은 화면 밖(보닛 아래). 인지 그물이 이 거리를 배운 적이 없다
 # ↑ 차 앞끝에서 이 거리 안쪽의 정지선은 화면에서 사라질 수 있다(약 0.6m, 여유 30cm 포함).
 LOST = 0.5
 # ↑ 화면에 보여야 할 정지선이 이 시간(초) 동안 안 보이면 잘못 본 것으로 여기고 잊는다.
@@ -105,7 +106,9 @@ class Memory:
                 # ↑ 이미 지나갔거나, 화면에 보여야 할 거리인데 0.5초 넘게 안 보이면 아래를 실행한다.
                 self.stop = None
                 # ↑ 잊는다.
-        if out.stopline_exists and (self.stop is None or self.stop > NEAR or out.stopline_dist < self.stop + 1.0):
+        # [고침 2026-12-13] 기억한 정지선이 화면 밖 거리(HIDE 안)면 인지 값으로 덮지 않고 달린 거리로만 줄인다.
+        #   Gazebo에서 실제 2~16cm 앞에 섰는데 인지가 0.19~0.30m를 내 기억을 덮었고, 판단부가 더 다가가 빨간불을 넘었다
+        if out.stopline_exists and (self.stop is None or self.stop > NEAR or (self.stop > HIDE and out.stopline_dist < self.stop + 1.0)):
             # ↑ AI가 정지선을 봤으면 아래를 실행한다. 단, 코앞의 정지선을 기억하는 중에 1m 넘게 먼 '다음' 정지선이 보이면 무시한다.
             self.stop, self.seen_t = float(out.stopline_dist), t
             # ↑ 방금 본 거리로 기억을 고치고, 본 시각을 적어 둔다.

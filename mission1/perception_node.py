@@ -4,16 +4,19 @@ mission1/bev (격자 칸: [채널 번호, i, j] × 칸 수를 한 줄로, bev.ne
 기억(정지선·장애물·신호)은 넣지 않은 그물 그대로의 답이다(기억은 판단 노드가 제어기 추정 이동량으로 더한다).
 → 이 토픽만 보면 인지부 잘못인지 판단부 잘못인지 가를 수 있다.
 사용(ROS 환경, 저장소 루트): python3 -m mission1.perception_node <인지 .pt>"""
+import json
 import os
 import struct
 import sys
 import time
 
+import cv2
 import numpy as np
 import rclpy
 import torch
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
+from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Image, LaserScan, Range
 from std_msgs.msg import Float32MultiArray
 
@@ -35,6 +38,10 @@ from rear_lane import rear_lane  # noqa: E402
 CAM_TOPIC = os.environ.get('CAM_TOPIC', '/camera/image_raw')
 # [추가 2026-12-13] BRIGHTEN=0이면 밝기 보정 없이 카메라 사진을 그대로 그물에 넣는다(밝기 1배 생 Gazebo 시험, 사용자). 기본은 보정 켬
 BRIGHTEN = os.environ.get('BRIGHTEN', '1') != '0'
+# [추가 2026-12-13] SAVE_DIR=<폴더>면 그물에 넣은 사진을 학습 사진과 같은 형식(img/*.png 원본, samples.jsonl)으로 SAVE_EVERY장마다 저장한다.
+#   Gazebo 시험 장면에서 인지가 틀린 사진만 골라 추가 학습하려고(사용자). 장면(scene) 번호와 scenes.jsonl은 시험이 끝난 뒤 붙인다.
+#   그물 출력도 같이 적어(pred) 다시 돌리지 않고 실패를 고를 수 있게 한다. 실차(ROS 위치 토픽 없음)에서는 쓰지 않는다
+SAVE_DIR, SAVE_EVERY = os.environ.get('SAVE_DIR'), int(os.environ.get('SAVE_EVERY', '3'))
 
 
 def to_bgr(m):
@@ -58,6 +65,10 @@ class PerceptionNode(Node):
         self.pub = self.create_publisher(Float32MultiArray, 'mission1/perception', 1)
         self.bev_pub = self.create_publisher(Float32MultiArray, 'mission1/bev', 1)
         self.n, self.t0 = 0, time.time()
+        if SAVE_DIR:
+            os.makedirs(os.path.join(SAVE_DIR, 'img'), exist_ok=True)
+            self.save = open(os.path.join(SAVE_DIR, 'samples.jsonl'), 'a')
+            self.create_subscription(Odometry, '/ego_pose', lambda m: self.last.__setitem__('pose', m), 10)
 
     def rear_cb(self, m):
         r = rear_lane(to_bgr(m))
@@ -86,9 +97,24 @@ class PerceptionNode(Node):
         cells = np.vstack([np.c_[np.full(len(src[k]), c), src[k]] for c, k in enumerate(CHANNELS)]).astype(np.float32)
         self.bev_pub.publish(Float32MultiArray(data=cells.ravel().tolist()))   # 격자 먼저: 판단 노드가 인지 토픽을 받을 때 같은 사진의 격자가 와 있게
         self.pub.publish(Float32MultiArray(data=out.to_array().tolist()))
+        if SAVE_DIR and 'pose' in self.last and self.n % SAVE_EVERY == 0:
+            self.keep(m, scan, us, out)
         self.n += 1
         if self.n % 100 == 0:
             self.get_logger().info(f'인지 {self.n}장, 초당 {self.n / (time.time() - self.t0):.1f}장')
+
+
+    def keep(self, m, scan, us, out):
+        p, o = self.last['pose'].pose.pose.position, self.last['pose'].pose.pose.orientation
+        pose = [p.x, p.y, float(np.arctan2(2 * (o.w * o.z + o.x * o.y), 1 - 2 * (o.y ** 2 + o.z ** 2)))]   # capture.pose와 같은 계산
+        name = f'img/{self.n:05d}.png'
+        cv2.imwrite(os.path.join(SAVE_DIR, name), to_bgr(m))                    # 보정 전 원본(촬영 사진과 같음)
+        st = lambda h: h.stamp.sec + h.stamp.nanosec * 1e-9
+        self.save.write(json.dumps(dict(img=name, pose=pose, scan=np.round(scan, 3).tolist(), us=np.round(us, 3).tolist(),
+                                        t=st(m.header), t_pose=st(self.last['pose'].header),
+                                        pred=dict(light=int(out.light_state), stop=int(out.stopline_exists),
+                                                  stop_dist=round(float(out.stopline_dist), 3), lane_vis=round(float(out.lane_vis.mean()), 3)))) + '\n')
+        self.save.flush()
 
 
 def main():

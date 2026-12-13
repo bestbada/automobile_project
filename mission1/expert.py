@@ -125,4 +125,8 @@ def expert(state, track, nxt):
         mode = STOP
         left = nxt[0] - E['stop_dist']
         v = min(v, float(np.sqrt(2 * E['a_stop'] * left))) if left > 0.02 else 0.0
+        # [추가 2026-12-13 사용자] 정차구역 안(stop_hold 이내)에 이미 섰으면 초록까지 다시 다가가지 않는다.
+        #   전에는 목표(35cm)보다 2cm만 멀어도 다가가, 인지 거리만 보는 그물이 '빨간불에 서 있다 가끔 출발'을 배웠다
+        if abs(state.v) < E['hold_speed'] and nxt[0] <= E['stop_hold']:
+            v = 0.0
     return DecisionOutput(path, v, mode)

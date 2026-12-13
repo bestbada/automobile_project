@@ -6,6 +6,7 @@
 - ego_pose 원점(chassis) = 뒷축 가운데(2D 차 상태와 같은 기준, capture.py가 같은 가정으로 사진을 찍음).
 사용(ROS 환경, 저장소 루트): python3 -m mission1.gz_judge <궤적 csv> [바퀴=2] [제한 초=600]
 결과 한 줄 JSON을 표준 출력에 쓴다."""
+import os
 import json
 import sys
 
@@ -21,9 +22,18 @@ import mission1.judge as J
 
 
 def gazebo_track():
-    tr = official_track('A')
-    tr.obstacles = []                                   # shortcut: Gazebo 월드에 장애물을 올리면 여기도 넣을 것
+    obst = os.environ.get('OBST')                       # [추가 2026-12-13] run_nets.sh의 OBST=A|B: 월드에 올린 공식 배치를 심판도 본다
+    tr = official_track(obst or 'A')
+    if not obst:
+        tr.obstacles = []
     tr.stops = [StopLine(t.s, t.kind, t.zone_len, t.crosswalk_len, (), 3.0) for t in tr.stops]   # 신호등 없음
+    # [추가 2026-12-13] 시험 월드 신호등(run_nets.sh의 LIGHT)을 심판에도 알린다. 없으면 빨간불에 서 있는 것을 '막힘'으로 판정해 끝냈다.
+    #   RED_THEN_GREEN=<초>면 첫 통과는 빨강(그만큼 서 있으면 초록, light_switch.py가 실제로 바꿈), 그 뒤는 초록. 'old'는 신호 없음 그대로
+    light, rtg = os.environ.get('LIGHT', 'green'), os.environ.get('RED_THEN_GREEN')
+    if light != 'old':
+        states = ('red', 'green') if rtg else (light, light)
+        delay = max(float(rtg) - 0.5, 0.0) if rtg else 3.0   # 심판 안의 초록이 실제 전환보다 조금 먼저(출발을 빨간불 통과로 보지 않게)
+        tr.stops = [StopLine(t.s, t.kind, t.zone_len, t.crosswalk_len, states, delay) if t.kind == 'light' else t for t in tr.stops]
     return tr
 
 

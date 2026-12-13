@@ -95,6 +95,16 @@ TRIM_TAU = 1.0
 # ↑ 치우침 보정이 밀림을 따라가는 시정수(초). 밀림 자체가 약 1초 동안 유지되므로 같은 크기로(사용자: 1~2초 안에 사라지게)
 
 
+# [추가 2026-12-13 사용자] 정답 운전사가 보는 다음 정지선. 진짜 신호가 초록이어도 그물이 받는 인지 신호가 아직 빨강이면 빨강으로 본다.
+#   전에는 진짜 신호로 바로 출발해, 그물 입력(인지, 0~0.3초 늦음)은 아직 빨강인데 정답은 '출발'인 걸음이 생겼다(빨간불 기어 나감 원인 하나).
+#   인지가 초록을 알린 그 걸음부터 출발하므로 따로 더 기다리지 않는다
+def expert_stop(env):
+    nxt = env.judge.next_stop()
+    if nxt and nxt[1] == GREEN and env.perception.light[0] == RED:
+        return nxt[0], RED
+    return nxt
+
+
 def rollout(args):
     seed, beta, state_dict, shake, *rest = args
     variant = (rest[0] if rest and rest[0] else ('hard' if HARD else None))   # 맵 변형(maps/track.yaml의 묶음 이름). 어려운 맵 기본은 hard
@@ -113,7 +123,7 @@ def rollout(args):
     done = trunc = False
     while not (done or trunc):
         g, v = features(obs)
-        good = expert(env.vehicle.state, env.track, env.judge.next_stop())
+        good = expert(env.vehicle.state, env.track, expert_stop(env))
         grids.append(g), vecs.append(v), ys.append(target(good))
         if net is None or rng.random() < beta:
             act = good
@@ -240,7 +250,10 @@ def main():
             # 앞의 40%는 실행을 흔든다(설계: 30~50%)
             # [추가 2026-12-12] 기본 맵 학습 주행의 1/3은 빨간불 대기 많은 맵(redwait). 빨간불 앞에서 기다리다 출발한 실수 대책.
             #   평가 맵(EVAL_SEEDS)은 그대로 두어 98% 기준이 바뀌지 않게 한다
-            jobs = [(s, beta, sd, (2 if KICK else 1) if i < 0.4 * n_map else 0, ('bigobs' if HARD else 'redwait') if i % 3 == 2 else None, .8 if i % 3 == 1 else 0.0) for i, s in enumerate(seeds)]   # 어려운 맵에서는 3개 중 1개를 큰 차 많은 맵으로
+            jobs = [(s, beta, sd, (2 if KICK else 1) if i < 0.4 * n_map else 0, ('bigobs' if HARD else 'redwait') if i % 3 == 2 else None, .8 if i % 3 == 1 else 0.0) for i, s in enumerate(seeds)]
+            # [추가 2026-12-13 사용자] REDWAIT=1: 빨간불 많은 맵으로 모방학습(정답 운전사 정지 유지·신호 지연 고친 뒤). 3개 중 2개를 redwait로
+            if os.environ.get('REDWAIT') == '1':
+                jobs = [j[:4] + ('redwait' if i % 3 else j[4],) + j[5:] for i, j in enumerate(jobs)]   # 어려운 맵에서는 3개 중 1개를 큰 차 많은 맵으로
             # [추가 2026-12-12 사용자 제안] 직전 회차 학습 주행에서 실패한 맵을 다시 달린다(맵 수의 1/3까지, 새 맵 자리를 대신함).
             #   평가 맵(EVAL_SEEDS)은 학습 주행에 없으니 섞이지 않는다. 회차마다 새로 실행되므로 파일로 넘긴다
             failf = os.path.join(out, 'failed_maps.json')

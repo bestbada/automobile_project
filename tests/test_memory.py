@@ -98,3 +98,12 @@ def test_net_cells_thins_lines():
     assert len(s['obs']) == 1
     assert set(s['left'][:, 1]) == {100} and len(s['left']) >= 98
     assert len(s['dash']) == 100
+
+
+def test_hidden_stopline_not_overwritten():
+    # [2026-12-13] 정지선이 화면 밖(보닛 아래)으로 들어간 뒤 인지가 '0.27m'를 계속 내도 기억은 달린 거리로만 줄어든다(Gazebo 빨간불 통과 원인)
+    m, d = Memory(), 1.0
+    for k in range(18):
+        o = m.update(see(d if d > 0.44 else 0.27, RED), 0.05, 0.0, k * 0.1)
+        d -= 0.05
+    assert abs(o.stopline_dist - (d + 0.05)) < 1e-6 and o.stopline_dist < 0.2
