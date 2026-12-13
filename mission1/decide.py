@@ -32,7 +32,7 @@ HARD = False                          # --hard: 어려운 맵. main에서 Pool�
 YAWKICK = os.environ.get('YAWKICK') == '1'
 # ↑ [추가 2026-12-13 사용자: 확 꺾기 단계 99% 뒤 멈추지 말고 변수를 더 줘서 개선] 차체 방향 틀기: 학습 주행(확 꺾기 켠 맵)에서
 #   평균 10초(판단 0.1초 × 100번)에 한 번 차체 방향을 3~8° 순간적으로 돌린다(바퀴 미끄러짐·턱에 걸림 흉내). 기본 꺼짐(환경 변수 YAWKICK=1로 켬)
-SPOT = int(os.environ.get('SPOT', '0'))   # [추가 2026-12-13 사용자] 회차당 실패 지점 연습 맵 수(0이면 끔)
+SPOT, SPOT_REP = int(os.environ.get('SPOT', '0')), int(os.environ.get('SPOT_REP', '1'))   # [추가 2026-12-13 사용자] 회차당 실패 지점 연습 맵 수(0이면 끔)
 spots_now = lambda: __import__('mission1.fail_spot', fromlist=['load']).load()
 KICK = True                           # --nokick: 학습 주행에서 확 꺾기를 끈다(천천히 밀기는 그대로). 튼튼함 평가는 늘 켬
 
@@ -111,6 +111,12 @@ def expert_stop(env):
 def rollout(args):
     seed, beta, state_dict, shake, *rest = args
     variant = (rest[0] if rest and rest[0] else ('hard' if HARD else None))   # 맵 변형(maps/track.yaml의 묶음 이름). 어려운 맵 기본은 hard
+    if variant == 'spot' and len(rest) > 2 and rest[2] > 1:
+        # [추가 2026-12-13 사용자] SPOT_REP: 실패 지점 연습 맵 하나가 그 구간을 여러 번(시작 상태는 매번 다름). 결과는 처음 실패한 것
+        parts = [rollout((seed + 100000 * k, beta, state_dict, shake, 'spot', rest[1])) for k in range(rest[2])]
+        bad = [x[3] for x in parts if x[3] != 'finish']
+        return ((np.concatenate([x[0][0] for x in parts]), np.concatenate([x[0][1] for x in parts])),
+                np.concatenate([x[1] for x in parts]), np.concatenate([x[2] for x in parts]), bad[0] if bad else 'finish')
     import mission1.fake_perception as fpm
     fpm.NEAR_OBS = rest[1] if len(rest) > 1 else 0.0           # 장애물 옆 차선 밖 물체(학습 주행 3개 중 1개, 2026-12-12)
     torch.set_num_threads(1)
@@ -281,7 +287,7 @@ def main():
             if SPOT and spots_now():
                 for i in range(SPOT):
                     k = int(0.4 * n_map) + i
-                    jobs[k] = (jobs[k][0], beta, sd, 0, 'spot', 0.0)
+                    jobs[k] = (jobs[k][0], beta, sd, 0, 'spot', 0.0, SPOT_REP)
             # [추가 2026-12-12 사용자 제안] 직전 회차 학습 주행에서 실패한 맵을 다시 달린다(맵 수의 1/3까지, 새 맵 자리를 대신함).
             #   평가 맵(EVAL_SEEDS)은 학습 주행에 없으니 섞이지 않는다. 회차마다 새로 실행되므로 파일로 넘긴다
             failf = os.path.join(out, 'failed_maps.json')
