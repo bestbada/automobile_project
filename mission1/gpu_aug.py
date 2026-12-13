@@ -27,7 +27,7 @@ HARD = float(os.environ.get('AUG_HARD', '1.0'))
 # ↑ [추가 2026-12-13 사용자: 인지 정확도가 올라오면 역광·반사광을 키운다] 역광 세기, 바닥 반사광 타원 크기·밝기, 차선 지움 반사 타원 크기에 곱하는 배율.
 #   기본 1.0이면 난수 순서·값이 전과 같다(CPU판 augment와 같은지 보는 시험 그대로). 학습 때 환경 변수 AUG_HARD=1.5처럼 준다
 PV = ('aug glare gain_u blue green red_on red_k wr_on wr_s warp_on warp_amp refl_on refl_sig refl_str '
-      'bloom_on bu bv br ba bb bc0 bc1 bc2 hot_str blur_on blur_sig noise wo_on wo_sig wo_str').split()
+      'bloom_on bu bv br ba bb bc0 bc1 bc2 core_on cr cs hot_str blur_on blur_sig noise wo_on wo_sig wo_str').split()
 I = {n: k for k, n in enumerate(PV)}
 QH, QW = H // 4, W // 4
 # ↑ 주름 그림 크기(1/4)
@@ -116,14 +116,17 @@ def plan_image(raw, scene, pose, rng, lab):
             xy = st.to_body([[t['x'] - y * np.sin(t['yaw']), t['y'] + y * np.cos(t['yaw'])]])[0]
             uv, ok = pixel(np.r_[xy, t['z']][None])
             if ok[0]:
-                spots.append((float(np.hypot(*xy)), uv[0], t['state']))
+                rpx = abs(float(pixel(np.r_[xy, t['z'] + .052 * t.get('size', 1.0)][None])[0][0, 1]) - float(uv[0, 1]))
+                spots.append((float(np.hypot(*xy)), uv[0], t['state'], rpx))
         if spots:
-            dist, (u, vv), state = min(spots, key=lambda a: a[0])
+            dist, (u, vv), state, rpx = min(spots, key=lambda a: a[0])
             r = rng.uniform(60, 250) / max(dist, 1.0)
             a = rng.uniform(0, 250)
-            b = rng.uniform(0, 60) / max(dist, 1.5)**2
+            b = rng.uniform(0, 60) / max(dist, 1.5)                # 화면 물듦: 거리에 반비례(augment.lamp_bloom 주석)
             v[[I[n] for n in ('bloom_on', 'bu', 'bv', 'br', 'ba', 'bb')]] = 1, u, vv, r, a, b
             v[I['bc0']:I['bc2'] + 1] = np.array(LAMP[state][::-1])
+            if rng.random() < .5:                                 # 켜진 등 가운데 하얗게(augment.lamp_bloom과 같은 순서)
+                v[[I['core_on'], I['cr'], I['cs']]] = 1, max(rpx, 1.0) * rng.uniform(.7, 1.1), rng.uniform(120, 255)
     v[I['hot_str']] = rng.uniform(0, .6)
     if rng.random() < .3:
         v[I['blur_on']], v[I['blur_sig']] = 1, rng.uniform(.6, 1.8)
@@ -248,6 +251,8 @@ def _one(img, pv, masks, quart, zone, glow, c, noise=True):
     if g('bloom_on'):
         glw = g('ba') * torch.exp(-torch.sqrt((c['xx'] - g('bu'))**2 + (c['yy'] - g('bv'))**2) / g('br')) + g('bb')
         img = img + glw[None] * torch.tensor([g('bc0'), g('bc1'), g('bc2')], device=img.device).view(3, 1, 1)
+    if g('core_on'):
+        img = img + (g('cs') * torch.exp(-(torch.sqrt((c['xx'] - g('bu'))**2 + (c['yy'] - g('bv'))**2) / g('cr'))**4))[None]
     hot = F.avg_pool2d(torch.clamp(img - 230, min=0)[None], 8)[0]
     img = img + g('hot_str') * _up(blur(hot, 3.0), (H, W))
     if g('blur_on'):

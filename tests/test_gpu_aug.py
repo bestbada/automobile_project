@@ -33,13 +33,17 @@ def test_gpu_matches_cpu():
     tr = cached_track(sc)
     p, h = tr.xy(np.array([2.0]), np.array([tr.lane_d(0)]))
     pose = [float(p[0, 0]), float(p[0, 1]), float(h[0])]
+    # [추가 2026-12-13] 신호등 앞 자리(홀수 씨앗): 켜진 등 번짐·하얀 가운데(lamp_bloom core)도 CPU·GPU가 같은지
+    k = next(i for i, t in enumerate(sc['stops']) if t['state'] != 'none')
+    q, hq = tr.xy(np.array([sc['stops'][k]['s'] - 1.5]), np.array([tr.lane_d(0)]))
+    pose_l = [float(q[0, 0]), float(q[0, 1]), float(hq[0])]
     # ↑ 1차로 가운데, 도로 방향(차선이 보이는 자리)
     rng0 = np.random.default_rng(7)
     raw = rng0.integers(30, 200, (576, 1024, 3)).astype(np.uint8)
     # ↑ 무늬가 있는 가짜 사진(흐림·휘게 하기의 차이가 드러나게)
-    seen, drops = {}, 0
-    for seed in range(16):
-        out = []
+    seen, drops, pose_r = {}, 0, pose
+    for seed in range(24):            # [2026-12-13] 16 → 24: 등 하얀 가운데(core) 난수가 늘어 16번 안에 흐림이 안 나옴
+        out, pose = [], (pose_l if seed % 2 else pose_r)
         for side in ('cpu', 'gpu'):
             r, lab, src = ZeroNoise(seed), label(sc, pose, tr), bev_label(sc, pose, tr)
             if side == 'cpu':
@@ -61,14 +65,14 @@ def test_gpu_matches_cpu():
                 with torch.no_grad():
                     b = finish(b, noise=False)
                 out.append((b['img'][0].cpu(), b['bev'][0].cpu(), b['lane_vis'][0].cpu().numpy()))
-                for n in ('glare', 'red_on', 'wr_on', 'warp_on', 'refl_on', 'blur_on', 'wo_on'):
+                for n in ('glare', 'red_on', 'wr_on', 'warp_on', 'refl_on', 'blur_on', 'wo_on', 'bloom_on', 'core_on'):
                     seen[n] = seen.get(n, 0) + int(pl['pv'][I[n]])
         (ci, cb, cv), (gi, gb, gv) = out
         pix = (gi - ci).abs() * torch.tensor([.229, .224, .225]).view(3, 1, 1) * 255
         # ↑ 화소 값(0~255) 단위 차이
-        assert pix.mean() < 0.05 and pix.max() <= 2.0, (seed, float(pix.mean()), float(pix.max()))
+        assert pix.mean() < 0.05 and pix.max() <= 2.0 + 1e-4, (seed, float(pix.mean()), float(pix.max()))   # 1e-4: 2단계 차이의 부동소수 반올림(2.000002)
         assert (gb - cb).abs().max() < 1e-4 and (gv == cv).all(), seed
         # ↑ 격자 정답(반사광으로 지운 칸 포함)과 차선 '보임' 정답은 같아야 한다
-    assert all(seen.get(n, 0) > 0 for n in ('wr_on', 'warp_on', 'refl_on', 'blur_on', 'wo_on')), seen
+    assert all(seen.get(n, 0) > 0 for n in ('wr_on', 'warp_on', 'refl_on', 'blur_on', 'wo_on', 'bloom_on', 'core_on')), seen
     # ↑ 주요 효과가 한 번 이상 켜진 상태로 비교했는지
     assert drops > 0, '반사광으로 지워진 격자 칸이 한 번도 없었음(지우기 비교가 안 됨)'

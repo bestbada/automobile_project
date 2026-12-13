@@ -394,42 +394,44 @@ def _obstacle(k, o):
 # ■ 역할: 신호등 구조물 하나를 Gazebo 부품으로 만든다(기둥 2개, 가로대, 등 상자, 빨강·노랑·초록 등).
 #   장면의 신호 상태와 같은 색의 등만 밝게 켠다.
 def _gantry(n, t):
-    # ↑ n=신호등 번호(이름용), t=그 정지선의 신호등 정보 표.
-    """신호등: 기둥 2개 + 가로대 + 등 3개. 등은 다가오는 차 쪽(-x)을 본다"""
-    gray, z, k = (.78, .78, .80), t['z'], t.get('size', 1.0)
-    # ↑ k=신호등 크기 배율(등 상자·등·챙만 키움). 옛 장면에는 없어서 1.0
-    # ↑ 기둥·가로대 색(밝은 회색)과 신호등 높이 z(m)를 꺼낸다.
-    b = ''
-    # ↑ 신호등 부품 XML을 이어 붙일 빈 글자를 준비한다.
-    for i, y in enumerate((-1.15, 1.15)):
-        # ↑ 좌우 기둥 2개의 옆 위치(중앙에서 ±1.15m)를 하나씩 꺼낸다.
-        b += _visual(f'post{i}', _box(.06, .06, z + .06 * k), gray, f'0 {y} {(z + .06 * k) / 2:.3f} 0 0 0')
-        # ↑ 가로·세로 6cm, 높이 z+0.25m의 기둥을 만든다. 중심 높이를 그 절반으로 해서 바닥에 서게 한다.
-    b += _visual('bar', _box(.05, 2.3, .05), gray, f'.05 0 {z + .03 * k:.3f} 0 0 0')
-    # ↑ [수정 2026-12-13] 주최측 사진에서 등 상자가 가로대 높이에 걸려 있다(전에는 가로대가 23cm 위에 떠 있었음).
-    #   가로대를 상자 윗부분 높이, 상자 바로 뒤(+x 5cm)에 둔다. 기둥도 그 높이까지
-    # ↑ 가로대: 폭 2.3m 막대(굵기 5cm)를 높이 z+0.23m에 얹어 두 기둥을 잇는다.
+    """신호등: 트러스 기둥 2개 + 트러스 가로대 + 상자 + 등 3개(원통 챙). 등은 다가오는 차 쪽(-x)을 본다
+    [바꿈 2026-12-13 사용자: 실 대회 신호등과 비슷하게] 주최측 사진(~/cle53_data/real_light): 기둥·가로대는 은색 알루미늄 트러스
+    (가는 관 두 줄 + 지그재그 대각선), 가로대는 상자 높이로 상자 뒤를 지남, 등마다 앞으로 튀어나온 원통 챙.
+    전에는 회색 각진 상자 기둥·가로대와 판 챙이었다. 모양만(시각), 위치·크기·등 자리(정답 labels)는 그대로"""
+    z, k = t['z'], t.get('size', 1.0)
+    silver, R, W = (.80, .80, .83), .012, .10                 # 트러스 관 색·반지름(m), 트러스 폭(두 관 사이, m). 사진 눈대중(실측 아님)
+    b, ytop = '', z + .06 * k
+
+    def tube(name, p0, p1, x=.08):
+        """y-z 평면의 관 하나((y, z) 두 점 사이, 차에서 볼 때 보이는 면). x = 상자 뒤 거리"""
+        dy, dz = p1[0] - p0[0], p1[1] - p0[1]
+        L = float(np.hypot(dy, dz))
+        return _visual(name, f'<cylinder><radius>{R}</radius><length>{L:.4f}</length></cylinder>', silver,
+                       f'{x} {(p0[0] + p1[0]) / 2:.4f} {(p0[1] + p1[1]) / 2:.4f} {np.arctan2(-dy, dz):.4f} 0 0')
+
+    for i, yc in enumerate((-1.15, 1.15)):                    # 기둥: 세로 관 두 줄(차에서 볼 때 폭 W) + 지그재그
+        ya, yb = yc - W / 2, yc + W / 2
+        b += tube(f'post{i}a', (ya, 0), (ya, ytop)) + tube(f'post{i}b', (yb, 0), (yb, ytop))
+        zs = np.linspace(0, ytop, max(2, int(ytop / W) + 1))
+        for j in range(len(zs) - 1):
+            b += tube(f'post{i}d{j}', (ya, zs[j]) if j % 2 == 0 else (yb, zs[j]), (yb, zs[j + 1]) if j % 2 == 0 else (ya, zs[j + 1]))
+    za, zb = z - W / 2, z + W / 2                              # 가로대: 상자 높이 위아래 관 두 줄 + 지그재그
+    b += tube('bar_a', (-1.15, za), (1.15, za)) + tube('bar_b', (-1.15, zb), (1.15, zb))
+    ys = np.linspace(-1.15, 1.15, int(2.3 / W) + 1)
+    for j in range(len(ys) - 1):
+        b += tube(f'bar_d{j}', (ys[j], za if j % 2 == 0 else zb), (ys[j + 1], zb if j % 2 == 0 else za))
     b += _visual('housing', _box(.1, .36 * k, .12 * k), (.05, .05, .05), f'0 0 {z:.3f} 0 0 0')
-    # ↑ 등 3개가 들어가는 어두운 상자(두께 10cm, 폭 36cm, 높이 12cm)를 높이 z에 놓는다.
     for i, name in enumerate(('red', 'yellow', 'green')):
-        # ↑ 빨강·노랑·초록 등을 차례로 만든다.
         on = name == t['state']
-        # ↑ 이 등이 지금 켜져야 하는 색인지(장면의 신호 상태와 같은지) 참/거짓으로 정한다.
         y = lamp_y(name, t)
-        # ↑ 이 등의 좌우 위치를 구한다(flip이면 좌우가 뒤집힘, 크기 배율 k 반영).
         b += _visual(f'lamp_{name}', f'<cylinder><radius>{.052 * k:.4f}</radius><length>.005</length></cylinder>',
-        # ↑ 등 도형: 반지름 5.2cm(×k), 두께 5mm의 얇은 원판. 이름은 lamp_색이름.
-        # [수정 2026-12-13] 주최측 사진에서 등이 상자 높이를 거의 꽉 채운다 → 반지름 4 → 5.2cm(상자 높이의 87%)
                      np.array(LAMP[name]) * (1 if on else .15), f'-.051 {y} {z:.3f} 0 1.5708 0', glow=on)
-                     # ↑ 켜진 등은 원래 색, 꺼진 등은 15% 밝기로 어둡게(0.15는 임의로 정한 값). 위치는 상자 앞면(-x쪽 5.1cm).
-                     # ↑ 1.5708(90°) 회전으로 원판이 차를 향하게 하고, 켜진 등만 발광한다.
-        # [수정 2026-12-10] 이유: 대회장 사진의 신호등은 등마다 검은 챙(햇빛 가리개)이 있는데 시뮬에는 없었다 → 챙을 추가함
-        b += _visual(f'hood_{name}', _box(.08, .11 * k, .006), (.03, .03, .03), f'-.09 {y} {z + .052 * k:.3f} 0 0 0')
-        # ↑ 등 바로 위에 앞으로 8cm 튀어나온 얇고 검은 판(지붕)을 단다. 이름은 hood_색이름.
-        for side in (-1, 1):
-            # ↑ 등의 왼쪽(-1)과 오른쪽(+1)을 한 번씩 처리한다.
-            b += _visual(f'hood_{name}{side}', _box(.05, .004, .05 * k), (.03, .03, .03), f'-.075 {y + side * .055 * k:.3f} {z + .03 * k:.3f} 0 0 0')
-            # ↑ 등 옆면 위쪽에도 검은 판을 세워, 지붕과 합쳐 챙 모양이 되게 한다.
+        # [수정 2026-12-13] 주최측 사진에서 등이 상자 높이를 거의 꽉 채운다 → 반지름 4 → 5.2cm(상자 높이의 87%)
+        rh, n_seg = .056 * k, 10                               # 원통 챙: 얇은 판 10조각을 등 둘레에 둥글게(Gazebo 기본 도형에 관이 없어서)
+        for q in range(n_seg):
+            th = 2 * np.pi * q / n_seg
+            b += _visual(f'hood_{name}{q}', _box(.04 * k, 2 * np.pi * rh / n_seg * 1.1, .004), (.03, .03, .03),
+                         f'{-.051 - .02 * k:.4f} {y + rh * np.cos(th):.4f} {z + rh * np.sin(th):.4f} {th + np.pi / 2:.4f} 0 0')
     return _link(f'light{n}', f"{t['x']:.4f} {t['y']:.4f} 0 0 0 {t['yaw']:.4f}", b)
     # ↑ 신호등의 월드 위치·방향에 위 부품들을 담은 링크를 돌려준다.
 
@@ -507,5 +509,5 @@ def _person(k, p):
 def test_world(xml, state='green', size=2.14):
     import re
     xml = re.sub(r'<model name="tl_.*?</model>', '', xml, flags=re.S)
-    t = dict(x=-1.85, y=6.07, z=0.85, yaw=np.pi, flip=True, state=state, size=size)   # 월드 tl_housing 자리, 차에서 볼 때 초록이 왼쪽(월드와 같음)
+    t = dict(x=-1.85, y=6.07, z=0.85, yaw=np.pi, flip=False, state=state, size=size)   # 월드 tl_housing 자리, 차에서 볼 때 빨강이 왼쪽(주최측 사진과 같음)
     return xml.replace('</world>', f'<model name="test_light"><static>true</static>{_gantry(0, t)}</model></world>')

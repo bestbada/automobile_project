@@ -370,9 +370,9 @@ def main():
         for seed in range(seed0, seed0 + n_scene):
             # ↑ 첫 시드부터 장면 수만큼 시드를 하나씩 꺼낸다(시드 1개 = 장면 1개).
             scene, rng = (make_hard_scene if hard else make_scene)(seed), np.random.default_rng([seed, 11])
-            scene['lamp_v'] = 2
-            # ↑ [추가 2026-12-13] 신호등 모양 판(2 = 크기 무작위 + 실물 모양). 학습 데이터를 합칠 때 이 표시가 없는 장면의
-            #   신호등 사진은 뺀다(사용자 결정: 옛 신호등 사진은 학습에서 제외)
+            scene['lamp_v'] = 3
+            # ↑ [추가 2026-12-13] 신호등 모양 판(2 = 크기 무작위 + 실물 모양, 3 = + 트러스 기둥·가로대, 원통 챙(scene._gantry)).
+            #   학습 데이터를 합칠 때 이 표시가 없는 장면의 신호등 사진은 뺀다(사용자 결정: 옛 신호등 사진은 학습에서 제외)
             if FOCUS == 'light' and all(t['state'] == 'none' for t in scene['stops']):
                 scene['stops'][0]['state'] = str(np.random.default_rng([seed, 37]).choice(['red', 'green', 'yellow'], p=[.4, .4, .2]))
                 # ↑ [추가 2026-12-13] 신호등 전용 촬영인데 신호등이 모두 '없음'인 장면은 첫 정지선에 불을 켠다(아니면 아무 데나 찍힘)
