@@ -20,7 +20,9 @@ from torch.utils.data import DataLoader
 
 from maps.trackgen import official_track
 from mission1.gpu_aug import finish
+from mission1.bev import BEV_CELL, BEV_SHAPE
 from mission1.gz_scene import official_scene
+from mission1.model import sensor_grid
 from mission1.train import Shots
 from mission1.view_perception import load_net
 
@@ -126,9 +128,13 @@ def main():
                 light_bad = (o['light'].argmax(1) != b['light']) & (c[:, 2] > 0)
                 ex_bad = ((o['stop'][:, 0] > 0) != (b['stop_exists'] > 0)) & (c[:, 1] > 0)
                 d_bad = ((o['stop'][:, 1] - b['stop_dist']).abs() > .10) & (b['stop_exists'] > 0) & (o['stop'][:, 0] > 0) & (c[:, 1] > 0)
-                p = (o['grid'] > 0).float()
-                f = b['grid_front'] * c[:, 3, None, None]
-                obs_rec = (f * near(p)).sum((1, 2)) / f.sum((1, 2)).clamp(min=1)
+                # [바꿈 2026-12-13 사용자] 장애물: 판단부가 쓰는 격자 형식(bev 장애물 채널)으로, 볼 수 있는 칸만 센다.
+                #   전에는 옛 5cm 격자로 가려진 칸(장애물 뒷면·차 옆)까지 세어, 놓친 칸의 95%가 라이다도 못 본 칸이었다(hard1 실패 146장)
+                #   shortcut: '볼 수 있음' = 라이다가 맞은 칸 ±2칸. 라이다 높이(0.265m, 숙임 9°)보다 낮은 물체는 빠진다 → 그런 물체가 나오면 카메라 기준 추가
+                lid = near(sensor_grid(b['scan'], b['us'], BEV_CELL, BEV_SHAPE)[:, 0])
+                f = (b['bev'][:, 0] > .5).float() * lid * c[:, 3, None, None]
+                f[:, :round(1.0 / BEV_CELL)] = 0                       # 뒷축 뒤(x<0) 빼기: 격자는 x -1m부터
+                obs_rec = (f * near((o['bev'][:, 0] > 0).float())).sum((1, 2)) / f.sum((1, 2)).clamp(min=1)
                 cm = c[:, [3, 0, 0, 0, 1], None, None]
                 pb, gb = (o['bev'] > 0).float() * cm, (b['bev'] > .5).float() * cm
                 lg = gb[:, 1:].sum((1, 2, 3))
