@@ -14,6 +14,11 @@ trap 'killall -9 -q gzserver gzclient; pkill -9 -s $SID' EXIT
 source /opt/ros/humble/setup.bash; source install/setup.bash
 # 초음파가 바닥을 맞히지 않는 차 모델(학습 사진을 찍을 때와 같음, capture.us_no_floor)
 python3 -c "from mission1.capture import us_no_floor, PKG; import os; print(us_no_floor(open(os.path.join(PKG, 'models/cle53/model.sdf')).read()))" > $OUT/model.sdf
+# [추가 2026-12-13] 월드 신호등을 학습 사진과 같은 모양으로(scene.test_world). LIGHT=old면 월드 그대로
+if [ "${LIGHT:-green}" != old ]; then
+  python3 -c "from mission1.scene import test_world; import sys; sys.stdout.write(test_world(open('install/simulation_pkg/share/simulation_pkg/worlds/$W').read(), '${LIGHT:-green}'))" > $OUT/world.world || exit 1
+  W=$OUT/world.world
+fi
 ros2 launch simulation_pkg cle53_test.launch.py world:=$W viewer:=false gui:=${GUI:-true} model:=$OUT/model.sdf > $OUT/launch.log 2>&1 &
 for i in $(seq 60); do timeout 3 ros2 topic echo --once /ego_pose > /dev/null 2>&1 && break; sleep 1; done
 export CAM_TOPIC=${CAM_TOPIC:-/camera/image_sim}   # 학습 사진과 같은 입력(perception_node.py 주석)

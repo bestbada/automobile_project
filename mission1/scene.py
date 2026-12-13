@@ -499,3 +499,13 @@ def _person(k, p):
     b += _visual('head', f"<sphere><radius>{d['head_r']:.3f}</radius></sphere>", p['skin'], f"0 0 {d['head_z']:.3f} 0 0 0")
     return _link(f'person{k}', f"{p['x']:.4f} {p['y']:.4f} 0 0 0 {p['yaw']:.4f}", b)
     # ↑ 모든 부품을 고정물(static)인 model 태그로 감싼 SDF 글자를 돌려준다. SDF는 Gazebo가 읽는 설명서 형식이다.
+
+
+# ■ 역할: [추가 2026-12-13] Gazebo 합친 시험용 월드: 월드의 옛 신호등(tl_*: 작음·챙 없음, 그물이 본 적 없는 모양)을 지우고
+#   학습 사진과 같은 신호등(_gantry)을 같은 자리에 놓는다. 크기는 주최측 사진 역산값(2.14배), 상태는 고정(심판 gz_judge도 신호 없음으로 봄).
+#   옛 신호등으로는 초록을 빨강으로 읽었다(docs/mission1/추적/인지_신호_gazebo)
+def test_world(xml, state='green', size=2.14):
+    import re
+    xml = re.sub(r'<model name="tl_.*?</model>', '', xml, flags=re.S)
+    t = dict(x=-1.85, y=6.07, z=0.85, yaw=np.pi, flip=True, state=state, size=size)   # 월드 tl_housing 자리, 차에서 볼 때 초록이 왼쪽(월드와 같음)
+    return xml.replace('</world>', f'<model name="test_light"><static>true</static>{_gantry(0, t)}</model></world>')
