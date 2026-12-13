@@ -20,6 +20,9 @@ K = 0.35   # 월드 조명 배율(run_nets.sh의 WORLD_1X와 같음)
 
 def green_sdf():
     t = dict(x=-1.85, y=6.07, z=0.85, yaw=np.pi, flip=False, state='green', size=2.14)   # scene.test_world와 같은 값
+    if os.environ.get('HARD_SPEC'):                     # [추가 2026-12-14] 어려운 맵 구간: 명세의 신호등 자리(mission1/gz_hard.py)
+        import json
+        t = dict(json.load(open(os.environ['HARD_SPEC']))['light'], state='green')
     xml = f'<sdf version="1.6"><model name="test_light_green"><static>true</static>{_gantry(0, t)}</model></sdf>'
     if os.environ.get('WORLD_1X', '0') == '1':
         def up(m):

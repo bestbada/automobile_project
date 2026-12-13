@@ -9,13 +9,20 @@ pgrep -x gzserver > /dev/null && { echo "이미 Gazebo가 켜져 있음"; exit 1
 [ -z "$NETS_SETSID" ] && exec env NETS_SETSID=1 setsid -w bash "$0" "$@"   # 늘 새 세션에서(아래 정리가 부른 쪽 셸을 끄지 않게)
 SID=$(ps -o sid= -p $$ | tr -d ' ')
 trap 'killall -9 -q gzserver gzclient; pkill -9 -s $SID' EXIT
+# [추가 2026-12-13] GZ_EXTRA에 -r(상태 기록)이 있으면 먼저 정상 종료 신호: 기록 파일은 SIGINT로 끌 때만 써짐(발표 영상)
+case "${GZ_EXTRA:-}" in *-r*) trap 'killall -INT -q gzserver; for i in $(seq 30); do pgrep -x gzserver >/dev/null || break; sleep 0.5; done; killall -9 -q gzserver gzclient; pkill -9 -s $SID' EXIT;; esac
 # ↑ [수정 2026-12-13] 이유: timeout 등이 프로세스 그룹을 따로 만들어 'kill -- -$$'가 노드(인지·판단·sender·camera_sim)에 안 닿고 고아로 남았다
 #   → 같은 세션 전체를 끈다(setsid -w로 실행할 것)
 source /opt/ros/humble/setup.bash; source install/setup.bash
 # 초음파가 바닥을 맞히지 않는 차 모델(학습 사진을 찍을 때와 같음, capture.us_no_floor)
 python3 -c "from mission1.capture import us_no_floor, PKG; import os; print(us_no_floor(open(os.path.join(PKG, 'models/cle53/model.sdf')).read()))" > $OUT/model.sdf
 # [추가 2026-12-13] 월드 신호등을 학습 사진과 같은 모양으로(scene.test_world). LIGHT=old면 월드 그대로
-if [ "${LIGHT:-green}" != old ]; then
+if [ -n "$HARD_SPEC" ]; then
+  # [추가 2026-12-14] 어려운 맵 구간 시험(mission1/gz_hard.py): 로비 가구·월드 신호등 빼고 구간 바닥 그림·장애물·정지선·신호등(test_light). 출발 위치는 명세
+  python3 -m mission1.gz_hard world "$HARD_SPEC" install/simulation_pkg/share/simulation_pkg/worlds/$W $OUT > $OUT/world_hard.world || exit 1
+  W=$OUT/world_hard.world
+  export SPAWN_POSE=$(python3 -c "import json; print(*json.load(open('$HARD_SPEC'))['spawn'])")
+elif [ "${LIGHT:-green}" != old ]; then
   python3 -c "from mission1.scene import test_world; import sys; sys.stdout.write(test_world(open('install/simulation_pkg/share/simulation_pkg/worlds/$W').read(), '${LIGHT:-green}'))" > $OUT/world.world || exit 1
   W=$OUT/world.world
 fi
@@ -49,6 +56,8 @@ PYEOF
   W=$OUT/world_1x.world
 fi
 # [추가 2026-12-13] FULLSCREEN=1이면 3D 창을 전체 화면으로(녹화용, 사용자)
+# [추가 2026-12-13] VIDEO=1이면 라이다 광선 표시만 끔(창 배치는 ~/.gazebo/gui.ini, 발표 영상)
+[ "${VIDEO:-0}" = 1 ] && sed -i 's#<visualize>1</visualize>#<visualize>0</visualize>#' $OUT/model.sdf
 if [ "${FULLSCREEN:-0}" = 1 ]; then
   sed -i 's#<visualize>1</visualize>#<visualize>0</visualize>#' $OUT/model.sdf   # 라이다 광선 표시가 화면을 가려서 끔
   [ -f "$W" ] || W=install/simulation_pkg/share/simulation_pkg/worlds/$W
@@ -59,7 +68,7 @@ for i in $(seq 60); do timeout 3 ros2 topic echo --once /ego_pose > /dev/null 2>
 export CAM_TOPIC=${CAM_TOPIC:-/camera/image_sim}
 # [추가 2026-12-13] SAVE=1: 인지 노드가 그물 입력 사진을 $OUT/shots에 저장(학습 형식, mission1/gz_failures.py가 틀린 사진만 고름). 시험 설정은 config.json
 [ "${SAVE:-0}" = 1 ] && export SAVE_DIR=$OUT/shots
-python3 -c "import json,os; json.dump({k: os.environ.get(k) for k in ('WORLD','OBST','OBST_SEED','LIGHT','RED_THEN_GREEN','WORLD_1X','BRIGHTEN','CAM_TOPIC','SUN_DIR')}, open('$OUT/config.json','w'))"   # 학습 사진과 같은 입력(perception_node.py 주석)
+python3 -c "import json,os; json.dump({k: os.environ.get(k) for k in ('WORLD','OBST','OBST_SEED','LIGHT','RED_THEN_GREEN','WORLD_1X','BRIGHTEN','CAM_TOPIC','SUN_DIR','HARD_SPEC')}, open('$OUT/config.json','w'))"   # 학습 사진과 같은 입력(perception_node.py 주석)
 python3 -u -m mission1.perception_node $PERC > $OUT/perception.log 2>&1 &
 [ "${GUI:-true}" = true ] && python3 -u -m mission1.nets_view > $OUT/view.log 2>&1 &   # 왼쪽 위 인지 격자, 왼쪽 아래 전방·후방 카메라
 NETS_LOG=$OUT/decision_rec.npy python3 -u -m mission1.decision_node $DEC --ros-args -p use_sim_time:=true > $OUT/decision.log 2>&1 &

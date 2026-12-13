@@ -22,17 +22,23 @@ import mission1.judge as J
 
 
 def gazebo_track():
-    obst = os.environ.get('OBST')                       # [추가 2026-12-13] run_nets.sh의 OBST=A|B: 월드에 올린 공식 배치를 심판도 본다
-    tr = official_track(obst or 'A')
-    if not obst:
-        tr.obstacles = []
+    obst, hard = os.environ.get('OBST'), os.environ.get('HARD_SPEC')   # [추가 2026-12-13] run_nets.sh의 OBST=A|B: 월드에 올린 공식 배치를 심판도 본다
+    if hard:                                            # [추가 2026-12-14] 어려운 맵 구간(mission1/gz_hard.py): 장면 트랙·장애물·신호등 정지선 하나
+        from mission1.scene import scene_track
+        tr = scene_track(json.load(open(hard))['scene'])
+    else:
+        tr = official_track(obst or 'A')
+        if not obst:
+            tr.obstacles = []
     tr.stops = [StopLine(t.s, t.kind, t.zone_len, t.crosswalk_len, (), 3.0) for t in tr.stops]   # 신호등 없음
     # [추가 2026-12-13] 시험 월드 신호등(run_nets.sh의 LIGHT)을 심판에도 알린다. 없으면 빨간불에 서 있는 것을 '막힘'으로 판정해 끝냈다.
     #   RED_THEN_GREEN=<초>면 첫 통과는 빨강(그만큼 서 있으면 초록, light_switch.py가 실제로 바꿈), 그 뒤는 초록. 'old'는 신호 없음 그대로
     light, rtg = os.environ.get('LIGHT', 'green'), os.environ.get('RED_THEN_GREEN')
     if light != 'old':
         states = ('red', 'green') if rtg else (light, light)
-        delay = max(float(rtg) - 0.5, 0.0) if rtg else 3.0   # 심판 안의 초록이 실제 전환보다 조금 먼저(출발을 빨간불 통과로 보지 않게)
+        # [바꿈 2026-12-13] RED_THEN_GREEN이면 심판이 스스로 초록으로 바꾸지 않고, light_switch.py가 실제로 바꾼 순간(light_switch.json)을 따른다.
+        #   전에는 심판 시계(정지 4.5초)로 먼저 초록이 돼, 판단부가 꿈틀해 실제 전환이 늦어지면 '초록 뒤 멈춤'으로 끝냈다
+        delay = 1e9 if rtg else 3.0
         tr.stops = [StopLine(t.s, t.kind, t.zone_len, t.crosswalk_len, states, delay) if t.kind == 'light' else t for t in tr.stops]
     return tr
 
@@ -43,6 +49,7 @@ class GzJudge(Node):
         J.C['time_limit'] = limit
         self.tr, self.laps, self.judge = gazebo_track(), laps, None
         self.f, self.t0, self.prev = open(csv, 'w'), None, None
+        self.switch = os.path.join(os.path.dirname(os.path.abspath(csv)), 'light_switch.json') if os.environ.get('RED_THEN_GREEN') else None
         self.f.write('t,x,y,yaw,v,lap\n')
         self.create_subscription(Odometry, '/ego_pose', self.cb, 10)
 
@@ -57,7 +64,16 @@ class GzJudge(Node):
             self.t0 = self.prev = t
             self.tr.start_s = float(self.tr.project(st.to_world([[J.SPEC['front'], 0.0]]))[0][0])
             self.tr.end_s = self.tr.start_s + self.laps * self.tr.length
+            if os.environ.get('HARD_SPEC'):             # 구간 시험: 구간 끝이 도착
+                self.tr.end_s = self.tr.start_s + json.load(open(os.environ['HARD_SPEC']))['seg_len']
             self.judge = J.Judge(self.tr, TRACK_CFG['road']['line_width'])
+        if self.switch and os.path.exists(self.switch):
+            for q in self.judge.queue:                  # 실제로 초록이 된 순간 심판의 첫 빨간 신호도 초록으로(judge.py의 전환과 같은 처리)
+                if q['light'] == J.RED:
+                    q['light'], q['green_t'] = J.GREEN, self.judge.t
+                    self.judge.event('green')
+                    break
+            self.switch = None
         self.judge.update(st, t - self.prev)
         self.prev = t
         self.f.write(f'{t - self.t0:.2f},{p.x:.3f},{p.y:.3f},{yaw:.3f},{st.v:.2f},{self.judge.progress / self.judge.tr.length:.3f}\n')

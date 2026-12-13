@@ -88,7 +88,7 @@ def shifted(tr0, shift):
 
 # ■ 역할: 장면 dict의 어려운 맵 모양을 되살린다(scene_track이 부른다).
 def hard_track(scene):
-    return shifted(make_track(scene['hard'], hard=True), np.array(scene['shift']))
+    return shifted(make_track(scene['hard'], variant=scene.get('variant', 'hard')), np.array(scene['shift']))   # variant: [추가 2026-12-14] gz_hard 구간(redwait·bigobs 맵도)
 
 
 # ■ 역할: 장면 바닥 그림을 그린다(FLOOR m 정사각형, 원점 중심, 위가 +y). BGR uint8.
