@@ -185,7 +185,8 @@ class Capture(Node):
         keep = lambda name: lambda m: self.last.__setitem__(name, m)
         # ↑ '수신 함수 공장': 이름을 받으면, 메시지가 올 때마다 last[이름]에 저장하는 함수를 만들어 준다.
         # ↑ __setitem__은 사전에 값을 넣는 동작이다.
-        self.create_subscription(Image, '/camera/image_sim', keep('img'), q)
+        self.create_subscription(Image, os.environ.get('CAM_SIM', '/camera/image_sim'), keep('img'), q)
+        # ↑ [추가 2026-12-14 사용자: 후방 사진 4,000장] CAM_SIM=/rear_camera/image_sim 이면 후방 원본(자동노출 전)을 'img'로 찍는다
         # ↑ 카메라 사진 토픽(/camera/image_sim, 메시지가 흐르는 길)을 받겠다고 신청하고 'img' 이름으로 저장한다.
         self.create_subscription(LaserScan, '/scan', keep('scan'), q)
         # ↑ 라이다 거리표 토픽(/scan)을 받아 'scan' 이름으로 저장한다.

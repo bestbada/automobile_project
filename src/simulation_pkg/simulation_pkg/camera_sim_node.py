@@ -42,14 +42,15 @@ METER_W = np.exp(-(((_xx - IW / 2) / (0.35 * IW)) ** 2 + ((_yy - IH / 2) / (0.35
 METER_W /= METER_W.sum()
 
 
-def sun_in_camera(sun_dir, q):
+def sun_in_camera(sun_dir, q, yaw=0.0, pitch=PITCH):
     """햇빛 방향(빛이 향하는 방향, 월드) + 차량 자세 쿼터니언(x,y,z,w) → 카메라 좌표(전방, 왼쪽, 위)의 태양 단위벡터"""
     x, y, z, w = q
     R = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
                   [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
                   [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
-    cp, sp = math.cos(PITCH), math.sin(PITCH)
-    axes = R @ np.array([[cp, 0, -sp], [0, 1, 0], [sp, 0, cp]]).T   # 열: 카메라 전방·왼쪽·위(월드)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cy, sy = math.cos(yaw), math.sin(yaw)   # [추가 2026-12-14] 후방 카메라는 yaw π(차 기준 카메라 방향)
+    axes = R @ np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]]) @ np.array([[cp, 0, -sp], [0, 1, 0], [sp, 0, cp]]).T   # 열: 카메라 전방·왼쪽·위(월드)
     s = -np.asarray(sun_dir, float); s /= np.linalg.norm(s) + 1e-12
     return s @ axes
 
@@ -85,6 +86,8 @@ class CameraSimNode(Node):
     def __init__(self):
         super().__init__('camera_sim_node')
         p = lambda n, v: self.declare_parameter(n, v)
+        p('cam_yaw', 0.0)                 # [추가 2026-12-14] 카메라 방향(차 기준): 전방 0, 후방 π. 역광 계산용
+        p('cam_pitch', PITCH)             # 카메라 아래로 숙인 각(전방 10°, 후방 37°, model.sdf)
         p('k', 0.35)                      # 월드 렌더 조명 배율(EXPOSURE_K). 초기 이득 = 1/k
         p('target', 125.0)                # 중앙가중 측광 목표. 110이면 노면·잔디가 실차보다 15~25% 어두워 올림
         p('ae_rate', 0.15)                # 프레임당 이득 조정 비율(30fps에서 약 0.2s 시정수)
@@ -113,7 +116,7 @@ class CameraSimNode(Node):
         g = lambda n: self.get_parameter(n).value
         k = g('k')
         img = self.bridge.imgmsg_to_cv2(msg, 'bgr8').astype(np.float32)
-        gl = glare(sun_in_camera(g('sun_dir'), self.q), g('glare') * max(g('sun_diffuse')) / k)
+        gl = glare(sun_in_camera(g('sun_dir'), self.q, g('cam_yaw'), g('cam_pitch')), g('glare') * max(g('sun_diffuse')) / k)
         if gl is not None:
             img += (gl * k)[..., None]                           # 실제 기준 → 렌더(k배) 단위
         out = img * self.gain

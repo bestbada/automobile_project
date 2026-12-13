@@ -215,6 +215,8 @@
           <noise><type>gaussian</type><mean>0</mean><stddev>0.0008</stddev></noise>
         </camera>
         <plugin name="rear_camera_driver" filename="libgazebo_ros_camera.so">
+          <!-- [바꿈 2026-12-14 사용자] 실차 후방도 전방과 같은 웹캠·자동노출 → 원본은 image_sim, 두 번째 camera_sim_node가 rear_camera/image_raw로 발행 -->
+          <ros><remapping>rear_camera/image_raw:=rear_camera/image_sim</remapping></ros>
           <camera_name>rear_camera</camera_name>
           <frame_name>rear_camera_optical</frame_name>
         </plugin>

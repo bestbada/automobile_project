@@ -45,12 +45,13 @@ shoot_slot() {
     [ $((k % JOBS)) -eq $slot ] || continue
     read w f pp <<< "${B[$k]}"
     local seed=$((SEED + 21 * k))
+    # ↑ [추가 2026-12-14] 환경 변수: SCENES(묶음당 장면 수, 기본 21), PREFIX(폴더 이름 앞, 기본 m1_shots_more), CAM_SIM(capture.py 카메라 토픽)
     local opt="--hard $([ $f = normal ] || echo --focus=$f) $([ $pp = ppl ] && echo --people)"
-    local out=$D/m1_shots_more_${SEED}_${w}_${f}_$pp
-    if [ "$(wc -l < $out/samples.jsonl 2>/dev/null || echo 0)" -ge 200 ]; then continue; fi
+    local out=$D/${PREFIX:-m1_shots_more}_${SEED}_${w}_${f}_$pp
+    if [ "$(wc -l < $out/samples.jsonl 2>/dev/null || echo 0)" -ge $((${SCENES:-21} * 95 / 10)) ]; then continue; fi
     # ↑ 다 찍은 묶음은 건너뛴다. 덜 찍은 묶음은 지우고 다시
     rm -rf $out
-    timeout 2400 python3 -m mission1.capture $out 21 10 $seed track_real_$w $opt > $out.log 2>&1
+    timeout 2400 python3 -m mission1.capture $out ${SCENES:-21} 10 $seed track_real_$w $opt > $out.log 2>&1
     local rc=$?
     # ↑ 종료 코드를 바로 받아 둔다(원래는 echo 안 $(date) 뒤의 $?라 항상 0이 찍혔다, 2026-12-13)
     echo "$(date +%H:%M) 칸$slot $w $f $pp 시드 $seed~$((seed+20)) 끝 $rc 장수 $(wc -l < $out/samples.jsonl 2>/dev/null)" >> $L
