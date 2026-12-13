@@ -17,6 +17,8 @@ from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory
 
 SPAWN = dict(x=-1.03, y=-6.49, z=0.01, yaw=-0.007)  # [추정] base_link(뒷바퀴 접지 중심) 위치, 전진 방향 +x 기준 yaw
+if os.environ.get('SPAWN_POSE'):                    # [추가 2026-12-14] "x y yaw"로 출발 위치 바꾸기(미션1 어려운 맵 구간 시험)
+    SPAWN.update(zip(('x', 'y', 'yaw'), map(float, os.environ['SPAWN_POSE'].split())))
 
 
 def launch_setup(context):
@@ -29,6 +31,7 @@ def launch_setup(context):
     return [
         # gazebo_ros_init: /clock 발행 → sender의 지연·모터 모델이 시뮬 시간으로 돈다(실시간보다 느려도 실차와 같은 시간 척도)
         ExecuteProcess(cmd=['gazebo' if LaunchConfiguration('gui').perform(context).lower() == 'true' else 'gzserver', '--verbose', world_file, '-s', 'libgazebo_ros_init.so', '-s', 'libgazebo_ros_factory.so',
+                            *os.environ.get('GZ_EXTRA', '').split(),   # [추가 2026-12-13] 예: '-r --record_period 0.05 --record_path <폴더>'(발표 영상용 상태 기록)
                             '--ros-args', '--params-file', os.path.join(share, 'config', 'gazebo_params.yaml')],  # /clock 100Hz (-p는 gazebo 로그재생 옵션과 겹침)
                        # 설치된 모델을 먼저 찾고, 없는 모델을 인터넷에서 찾느라 멈추지 않게 한다
                        additional_env={'GAZEBO_MODEL_PATH': os.path.join(share, 'models') + ':' + os.environ.get('GAZEBO_MODEL_PATH', ''),
@@ -44,6 +47,10 @@ def launch_setup(context):
              parameters=[os.path.join(share, 'config', 'vehicle_dynamics.yaml'), {'use_sim_time': True}]),
         # 시뮬 전용: Gazebo camera/image_sim → 역광·자동노출 → camera/image_raw(실차 카메라와 같은 토픽)
         Node(package='simulation_pkg', executable='camera_sim_node', output='screen', parameters=[sun_params(world_file)]),
+        # [추가 2026-12-14 사용자] 후방도 같은 처리(실차 후방 = 전방과 같은 웹캠·자동노출): rear_camera/image_sim → rear_camera/image_raw
+        Node(package='simulation_pkg', executable='camera_sim_node', name='rear_camera_sim_node', output='screen',
+             parameters=[sun_params(world_file), {'cam_yaw': 3.14159, 'cam_pitch': 0.64577}],
+             remappings=[('camera/image_sim', 'rear_camera/image_sim'), ('camera/image_raw', 'rear_camera/image_raw')]),
     ] + viewer(context)
 
 
