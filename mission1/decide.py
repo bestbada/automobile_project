@@ -18,7 +18,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from common.config import CFG
-from common.interfaces import DRIVE, GREEN, PATH_X, RED, STOP, DecisionOutput
+from common.interfaces import VehicleState, DRIVE, GREEN, PATH_X, RED, STOP, DecisionOutput
 import mission1.judge as judge
 from maps.trackgen import make_track
 from mission1.env import Mission1Env
@@ -113,6 +113,21 @@ def expert_stop(env):
 #   늦은 관측의 격자는 그때 실제 위치 → 지금 실제 위치로 옮김(판단 노드 기억이 찍은 시각 위치에 놓는 것과 같음). 정답(ys)은 지금 상태로 정답 운전사
 PERC_LAG = os.environ.get('PERC_LAG') == '1'
 LAG_P = {1: .02, 2: .54, 3: .39, 4: .05}
+# [추가 2026-12-14 사용자] ODO_ERR=1: 늦은 격자를 옮길 때 실제 이동량 대신 오차 섞인 추정(Gazebo 판단 노드는 명령으로 이동량을 추정, 실측 ±4cm·도는 중 선 2~5cm 치우침).
+#   shortcut: 판마다 거리·회전 배율 0.9~1.1 + 걸음마다 옆 1cm 잡음은 실측에 맞춘 어림값, 판단 노드 기억 오차를 Gazebo에서 더 재면 맞출 것
+ODO_ERR = os.environ.get('ODO_ERR') == '1'
+
+
+def odo_now(old, now, rng, state):
+    """old → now 이동을 판단 노드의 추정처럼 오차를 섞어 다시 계산한 '추정한 지금 위치'"""
+    if 'kd' not in state:
+        state['kd'], state['ky'] = rng.uniform(.9, 1.1), rng.uniform(.9, 1.1)
+    c, s = np.cos(old.yaw), np.sin(old.yaw)
+    dx, dy = now.x - old.x, now.y - old.y
+    fx, fy = c * dx + s * dy, -s * dx + c * dy                    # 옛 차 기준 이동
+    dyaw = (now.yaw - old.yaw + np.pi) % (2 * np.pi) - np.pi
+    fx, fy, dyaw = fx * state['kd'], fy * state['kd'] + rng.normal(0, .01), dyaw * state['ky']
+    return VehicleState(old.x + c * fx - s * fy, old.y + s * fx + c * fy, old.yaw + dyaw)
 
 
 def lag_obs(hist, obs, rng, state):
@@ -124,6 +139,8 @@ def lag_obs(hist, obs, rng, state):
     state['i'] = i
     old_st, old = hist[i - base]
     now = hist[-1][0]
+    if ODO_ERR and i < n - 1:
+        now = odo_now(old_st, now, rng, state)
     moved = {c: cells(now.to_body(old_st.to_world((v.astype(float) + .5) * BEV_CELL + [BEV_X[0], BEV_Y[0]]))) for c, v in old['bev'].items()}
     return dict(old, bev=moved, last=obs['last'], v_cmd=obs['v_cmd'], steer=obs['steer'])   # 속도·조향·직전 판단은 차 안 정보라 지금 값
 
