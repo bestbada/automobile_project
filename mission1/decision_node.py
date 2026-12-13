@@ -4,6 +4,7 @@
 기억을 더한 인지는 mission1/perception_mem 으로도 내보낸다(원인 확인용).
 사용(ROS 환경, 저장소 루트): python3 -m mission1.decision_node <판단 .pt> --ros-args -p use_sim_time:=true"""
 import os
+import pickle
 import sys
 
 import numpy as np
@@ -45,10 +46,18 @@ class DecisionNode(Node):
         if self.gate:
             self.get_logger().info('정지 상태: 출발 신호 뒤 아무 키나 누르면 출발, 다시 누르면 정지')
         self.rec, self.rec_path = [], os.environ.get('NETS_LOG')   # 원인 확인용: (시각, 기억 더한 인지, 판단, 조향, PWM)를 npy로
+        self.grid_rec, self.frame_rec, self.grid_path = [], [], os.environ.get('NETS_GRID')
+        # ↑ [추가 2026-12-14 사용자] 원인 확인용: 판단 그물 입력 그대로(시각, 격자 5채널 칸 번호, 숫자 벡터)를 pickle로. 정답 격자와 바꿔 넣어 보기(scratchpad 분석)
 
     def bev_cb(self, m):
-        a = np.asarray(m.data, np.float32).reshape(-1, 3).astype(int)
-        self.mem.add_bev({k: a[a[:, 0] == c, 1:].astype(np.uint8) for c, k in enumerate(CHANNELS)}, self.get_clock().now().nanoseconds * 1e-9)
+        a = np.asarray(m.data, np.float32).reshape(-1, 3)
+        age = float(a[a[:, 0] == -1, 1][0]) if (a[:, 0] == -1).any() else 0.0   # [추가 2026-12-14] 인지 노드가 붙인 '사진 찍은 뒤 지난 초'
+        age = min(max(age, 0.0), 1.0)                       # 사진 시각이 비었거나 시계가 다르면 터무니없는 값 → 위치 기록(1초) 안으로 막음
+        a = a[a[:, 0] >= 0].astype(int)
+        frame = {k: a[a[:, 0] == c, 1:].astype(np.uint8) for c, k in enumerate(CHANNELS)}
+        self.mem.add_bev(frame, self.get_clock().now().nanoseconds * 1e-9 - age)   # 찍은 시각의 위치에 놓음(memory.add_bev)
+        if self.grid_path:                                  # [추가 2026-12-14 사용자] 사진 한 장의 격자(기억 더하기 전)도 기록: 선이 굵은 게 기억 탓인지 인지 탓인지
+            self.frame_rec.append((self.get_clock().now().nanoseconds * 1e-9, frame, age))
 
     def tick(self):
         if self.gate:
@@ -66,6 +75,13 @@ class DecisionNode(Node):
         self.mem_pub.publish(Float32MultiArray(data=p.to_array().tolist()))
         src, v = features(dict(perception=p, last=self.last, v_cmd=float(self.last.v_target), steer=self.ctrl.est.state.steer,
                                bev=self.mem.bev_src()))
+        if self.grid_path:
+            self.grid_rec.append((self.get_clock().now().nanoseconds * 1e-9, src, v))
+            if len(self.grid_rec) % 20 == 0:
+                with open(self.grid_path, 'wb') as f:
+                    pickle.dump(self.grid_rec, f)
+                with open(self.grid_path + '.frames', 'wb') as f:
+                    pickle.dump(self.frame_rec, f)
         self.last = decide_step(self.net, src, v)
         self.dec_pub.publish(Float32MultiArray(data=self.last.to_array().tolist()))
         steer, pwm = self.ctrl(self.last)

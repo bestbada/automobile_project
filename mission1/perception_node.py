@@ -1,5 +1,5 @@
 """미션 1 인지 노드(ROS2): 전방 카메라·라이다·초음파 → 인지 그물 → mission1/perception (PerceptionOutput.to_array()),
-mission1/bev (격자 칸: [채널 번호, i, j] × 칸 수를 한 줄로, bev.net_cells. 2026-12-13 격자 형식).
+mission1/bev (격자 칸: [채널 번호, i, j] × 칸 수를 한 줄로, bev.net_cells. 2026-12-13 격자 형식. 맨 앞 [-1, 사진 찍은 뒤 지난 초, 0], 2026-12-14).
 후방 카메라는 영상처리(camera_perception_pkg/rear_lane.py)로 rear_lane을 채운다.
 기억(정지선·장애물·신호)은 넣지 않은 그물 그대로의 답이다(기억은 판단 노드가 제어기 추정 이동량으로 더한다).
 → 이 토픽만 보면 인지부 잘못인지 판단부 잘못인지 가를 수 있다.
@@ -94,7 +94,10 @@ class PerceptionNode(Node):
         out = to_output(raw)
         out.rear_lane[:] = self.rear
         src = net_cells(raw['bev'][0].float().sigmoid().cpu().numpy())
-        cells = np.vstack([np.c_[np.full(len(src[k]), c), src[k]] for c, k in enumerate(CHANNELS)]).astype(np.float32)
+        age = (self.get_clock().now().nanoseconds - (m.header.stamp.sec * 10**9 + m.header.stamp.nanosec)) * 1e-9
+        # ↑ [추가 2026-12-14 사용자] 사진 찍은 뒤 지난 초. 맨 앞 줄 [-1, 지난 초, 0]으로 보내 판단 노드 기억이 찍은 시각의 위치에 놓게 한다
+        #   (절대 시각은 Float32에 안 담김). Gazebo는 이 노드도 시뮬 시계(use_sim_time)여야 맞음(run_nets.sh)
+        cells = np.vstack([[[-1, age, 0]]] + [np.c_[np.full(len(src[k]), c), src[k]] for c, k in enumerate(CHANNELS)]).astype(np.float32)
         self.bev_pub.publish(Float32MultiArray(data=cells.ravel().tolist()))   # 격자 먼저: 판단 노드가 인지 토픽을 받을 때 같은 사진의 격자가 와 있게
         self.pub.publish(Float32MultiArray(data=out.to_array().tolist()))
         if SAVE_DIR and 'pose' in self.last and self.n % SAVE_EVERY == 0:
@@ -118,7 +121,7 @@ class PerceptionNode(Node):
 
 
 def main():
-    rclpy.init()
+    rclpy.init(args=sys.argv)
     node = PerceptionNode(sys.argv[1])
     try:
         rclpy.spin(node)

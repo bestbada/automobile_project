@@ -69,9 +69,13 @@ export CAM_TOPIC=${CAM_TOPIC:-/camera/image_sim}
 # [추가 2026-12-13] SAVE=1: 인지 노드가 그물 입력 사진을 $OUT/shots에 저장(학습 형식, mission1/gz_failures.py가 틀린 사진만 고름). 시험 설정은 config.json
 [ "${SAVE:-0}" = 1 ] && export SAVE_DIR=$OUT/shots
 python3 -c "import json,os; json.dump({k: os.environ.get(k) for k in ('WORLD','OBST','OBST_SEED','LIGHT','RED_THEN_GREEN','WORLD_1X','BRIGHTEN','CAM_TOPIC','SUN_DIR','HARD_SPEC')}, open('$OUT/config.json','w'))"   # 학습 사진과 같은 입력(perception_node.py 주석)
-python3 -u -m mission1.perception_node $PERC > $OUT/perception.log 2>&1 &
+if [ "${GT_PERC:-0}" = 1 ]; then   # [추가 2026-12-14] 정답 인지(mission1/gt_perception_node.py): 인지 그물 탓인지 가르기. 인지 .pt는 무시
+  python3 -u -m mission1.gt_perception_node $OUT > $OUT/perception.log 2>&1 &
+else
+  python3 -u -m mission1.perception_node $PERC --ros-args -p use_sim_time:=true > $OUT/perception.log 2>&1 &   # [바꿈 2026-12-14] 시뮬 시계: 사진 시각과 비교(격자 지난 초)
+fi
 [ "${GUI:-true}" = true ] && python3 -u -m mission1.nets_view > $OUT/view.log 2>&1 &   # 왼쪽 위 인지 격자, 왼쪽 아래 전방·후방 카메라
-NETS_LOG=$OUT/decision_rec.npy python3 -u -m mission1.decision_node $DEC --ros-args -p use_sim_time:=true > $OUT/decision.log 2>&1 &
+NETS_LOG=$OUT/decision_rec.npy NETS_GRID=$OUT/decision_grid.pkl python3 -u -m mission1.decision_node $DEC --ros-args -p use_sim_time:=true > $OUT/decision.log 2>&1 &
 # [추가 2026-12-13] RED_THEN_GREEN=<초>: LIGHT=red로 시작해 차가 그만큼 멈춰 있으면 초록불로 바꿈(mission1/light_switch.py, 사용자)
 [ -n "$RED_THEN_GREEN" ] && python3 -u -m mission1.light_switch $OUT $RED_THEN_GREEN > $OUT/light_switch.log 2>&1 &
 timeout $((TO + 120)) python3 -u -m mission1.gz_judge $OUT/nets.csv ${LAPS:-2} $TO
