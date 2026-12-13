@@ -368,6 +368,8 @@ def main():
             failf = os.path.join(out, 'failed_maps.json')
             # 각 항목 [시드, 맵 변형, 장애물 옆 물체, 연속 실패 수]. 3회차 연속 실패하면 빼서 stuck_maps.json에 남긴다(원인 따로 확인, 사용자 결정)
             saved = [a + [1] * (4 - len(a)) for a in json.load(open(failf))] if os.path.exists(failf) else []
+            if os.environ.get('AGAIN') == '0':                        # [추가 2026-12-14 사용자] 효과 재기용 대조군: 다시 달리기 끔(새 맵만)
+                saved = []
             again, later = saved[:n_map // 3], saved[n_map // 3:]     # 못 다 달린 것은 다음 회차로 넘긴다
             for j, (s, var, near, _) in enumerate(again):
                 k = n_map - 1 - j                                     # 뒤쪽(흔들기 안 하는 자리)부터 바꾼다
