@@ -277,7 +277,12 @@ def main():
     # ↑ 학습용 사진.
     test_rows = [r for r in rows if r['scene'] in val] or train_rows
     # ↑ 평가용 사진: 검증용. --all이면 학습 사진 그대로.
-    print(f'학습 {len(train_rows)}장, 평가 {len(test_rows)}장({"학습과 같은 사진" if not val else "검증 장면 " + str(sorted(val))})')
+    # [추가 2026-12-13] --val=<파일>: 평가 사진 목록을 따로(경로는 src 기준). 이때 samples.jsonl은 전부 학습. 어려운 사진 위주 묶음(m1_shots_hard1)을 평소 검증과 같은 사진으로 비교하려고
+    vf = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--val=')), None)
+    if vf:
+        val, train_rows, test_rows = {'따로'}, rows, [json.loads(l) for l in open(os.path.join(src, vf))]
+    where = '학습과 같은 사진' if not val else (f'목록 {vf}' if vf else f'검증 장면 {sorted(val)}')
+    print(f'학습 {len(train_rows)}장, 평가 {len(test_rows)}장({where})')
     # ↑ 장수를 알린다.
     dev = 'cuda' if torch.cuda.is_available() else 'cpu'
     # ↑ GPU가 있으면 GPU로.

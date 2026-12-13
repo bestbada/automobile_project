@@ -21,6 +21,7 @@ from interfaces_pkg.msg import MotionCommand
 from mission1.bev import CHANNELS
 from mission1.decide import FEAT, Net, decide_step, features
 from mission1.memory import Memory
+from mission1.key_gate import KeyGate
 
 
 class DecisionNode(Node):
@@ -39,6 +40,10 @@ class DecisionNode(Node):
         self.mem_pub = self.create_publisher(Float32MultiArray, 'mission1/perception_mem', 1)
         self.dec_pub = self.create_publisher(Float32MultiArray, 'mission1/decision', 1)   # 보기 창(nets_view)용 판단 출력
         self.create_timer(CFG['dt'], self.tick)
+        # [추가 2026-12-13] KEY_GATE=1: 아무 키로 출발/정지(규정 3.1.4). 처음은 정지라 출발 신호 전에 모터가 안 돈다. 실차용(Gazebo 시험은 끔)
+        self.gate = KeyGate() if os.environ.get('KEY_GATE') == '1' else None
+        if self.gate:
+            self.get_logger().info('정지 상태: 출발 신호 뒤 아무 키나 누르면 출발, 다시 누르면 정지')
         self.rec, self.rec_path = [], os.environ.get('NETS_LOG')   # 원인 확인용: (시각, 기억 더한 인지, 판단, 조향, PWM)를 npy로
 
     def bev_cb(self, m):
@@ -46,6 +51,14 @@ class DecisionNode(Node):
         self.mem.add_bev({k: a[a[:, 0] == c, 1:].astype(np.uint8) for c, k in enumerate(CHANNELS)}, self.get_clock().now().nanoseconds * 1e-9)
 
     def tick(self):
+        if self.gate:
+            go = self.gate.poll()
+            if go != getattr(self, 'was_go', False):
+                self.was_go = go
+                self.get_logger().info('출발' if go else '정지')
+            if not go:
+                self.pub.publish(MotionCommand())           # 정지 상태: 속도·조향 0만 보냄
+                return
         if self.seen is None:
             return                                          # 첫 인지 전에는 명령을 안 보낸다(차는 서 있음)
         ds, dyaw = self.ctrl.odometry()
@@ -74,6 +87,8 @@ def main():
         pass
     finally:
         node.pub.publish(MotionCommand())                   # 끝날 때 정지
+        if node.gate:
+            node.gate.close()
 
 
 if __name__ == '__main__':
