@@ -79,6 +79,7 @@ US = ('front_center', 'left', 'right', 'rear_center', 'rear_left', 'rear_right')
 # ↑ 초음파 센서 6개의 이름(앞, 왼쪽, 오른쪽, 뒤, 뒤 왼쪽, 뒤 오른쪽).
 US_FLOOR = '<min_angle>-0.1309</min_angle><max_angle>0.1309</max_angle></vertical>'
 # ↑ 차 모델 파일에서 '초음파를 위아래 7.5°로 쏜다'고 적힌 부분. 아래 us_no_floor에서 찾아 바꾼다.
+REAR = os.environ.get('REAR') == '1'   # [추가 2026-12-14 사용자] 전방과 같은 순간의 후방 사진도 img_rear/에 저장
 SETTLE = 0.15          # 순간이동 뒤 이만큼(시뮬 시간, 초) 지나 찍힌 센서값만 쓴다
 # ↑ 순간이동 뒤 센서값이 안정되도록 0.15초(시뮬레이션 시계 기준)를 더 기다린다. 0.15는 임의로 정한 값이다.
 
@@ -188,6 +189,9 @@ class Capture(Node):
         self.create_subscription(Image, os.environ.get('CAM_SIM', '/camera/image_sim'), keep('img'), q)
         # ↑ [추가 2026-12-14 사용자: 후방 사진 4,000장] CAM_SIM=/rear_camera/image_sim 이면 후방 원본(자동노출 전)을 'img'로 찍는다
         # ↑ 카메라 사진 토픽(/camera/image_sim, 메시지가 흐르는 길)을 받겠다고 신청하고 'img' 이름으로 저장한다.
+        if REAR:
+            self.create_subscription(Image, '/rear_camera/image_sim', keep('rear'), q)
+            # ↑ [추가 2026-12-14 사용자: 전·후방 같은 순간 촬영] REAR=1이면 후방 원본(자동노출 전)도 받는다
         self.create_subscription(LaserScan, '/scan', keep('scan'), q)
         # ↑ 라이다 거리표 토픽(/scan)을 받아 'scan' 이름으로 저장한다.
         self.create_subscription(Odometry, '/ego_pose', keep('pose'), 10)
@@ -287,6 +291,12 @@ class Capture(Node):
         self.wait(lambda: all(self.stamp(n) > t0 for n in ('img', 'scan', 'pose', *US)), '센서')
         # ↑ 사진·라이다·위치·초음파 6개 모두 기준 시각 이후의 새 값이 올 때까지 기다린다.
         m = self.last['img']
+        if REAR:                                                             # 전방 사진과 같거나 늦은 시각의 후방 사진(둘 다 초당 30장)
+            ti = self.stamp('img') - 1e-6
+            self.wait(lambda: self.stamp('rear') >= ti, '후방 사진')
+            r = self.last['rear']
+            a = np.frombuffer(r.data, np.uint8).reshape(r.height, r.step)[:, :r.width * 3].reshape(r.height, r.width, 3)
+            self.rear_img, self.rear_dt = (a[..., ::-1] if r.encoding == 'rgb8' else a.copy()), self.stamp('rear') - self.stamp('img')
         # ↑ 가장 최근 사진 메시지를 꺼낸다.
         img = np.frombuffer(m.data, np.uint8).reshape(m.height, m.step)[:, :m.width * 3].reshape(m.height, m.width, 3)
         # ↑ 사진 바이트를 (세로, 한 줄 바이트 수) 판으로 읽고, 줄 끝 여백을 버린 뒤(가로×3색만 남김)
@@ -354,6 +364,15 @@ def start_gazebo(world, log):
 
 # ■ 역할: 프로그램 본체. 장면을 하나씩 만들어 Gazebo에 올리고, 장면마다 여러 위치에서 사진·센서값을 찍어 저장한 뒤
 #   장면을 지운다. 끝나거나 오류가 나면 Gazebo를 반드시 끈다.
+def save_rear(node, out, name):
+    """REAR=1이면 후방 사진을 img_rear/<같은 이름>으로 저장하고 기록에 넣을 값(rear, rear_dt)을 돌려준다"""
+    if not REAR:
+        return {}
+    rname = name.replace('img/', 'img_rear/', 1)
+    cv2.imwrite(os.path.join(out, rname), node.rear_img)
+    return dict(rear=rname, rear_dt=round(node.rear_dt, 4))
+
+
 def main():
     # ↑ 명령줄에서 실행되는 시작점이다.
     global FOCUS
@@ -379,6 +398,8 @@ def main():
         sys.exit(f'{out} 에 이미 사진이 있음: 다른 폴더를 쓰세요')
         # ↑ 기존 사진을 덮어쓰지 않도록 안내 문구를 내고 종료한다.
     os.makedirs(os.path.join(out, 'img'), exist_ok=True)
+    if REAR:
+        os.makedirs(os.path.join(out, 'img_rear'), exist_ok=True)
     # ↑ 사진 저장 폴더(저장폴더/img)를 만든다. 이미 있어도 오류를 내지 않는다.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit('중단됨'))      # timeout으로 꺼져도 아래 finally에서 Gazebo를 끈다
     # ↑ 종료 요청(SIGTERM)이 오면 정상 종료 절차(sys.exit)로 바꿔, 아래 finally가 실행되어 Gazebo가 꺼지게 한다.
@@ -444,7 +465,7 @@ def main():
                     img, pose, scan, us = node.shoot(st)
                     name = f'img/{seed:05d}_{k:03d}.png'
                     cv2.imwrite(os.path.join(out, name), img)
-                    fm.write(json.dumps(dict(img=name, pose=pose, scan=scan, us=us, scene=seed)) + '\n')
+                    fm.write(json.dumps(dict(img=name, pose=pose, scan=scan, us=us, scene=seed, **save_rear(node, out, name))) + '\n')
                     continue
                 st, focus = sample_pose(rng, tr, FOCUS), FOCUS
                 for tries in range(1000):                                    # 어려운 장면은 바닥 그림 가운데에서만 찍는다
@@ -465,7 +486,7 @@ def main():
                 # ↑ 사진 파일 이름: img/시드 5자리_번호 3자리.png.
                 cv2.imwrite(os.path.join(out, name), img)
                 # ↑ 사진을 PNG 파일로 저장한다.
-                fm.write(json.dumps(dict(img=name, scene=seed, pose=pose, scan=scan, us=us)) + '\n')
+                fm.write(json.dumps(dict(img=name, scene=seed, pose=pose, scan=scan, us=us, **save_rear(node, out, name))) + '\n')
                 # ↑ 사진 이름, 장면 시드, 위치, 라이다, 초음파 값을 JSON 한 줄로 samples.jsonl에 기록한다.
             node.call(node.delete, DeleteEntity.Request(name=f'scene_{seed}'), '장면 삭제')
             if hard:

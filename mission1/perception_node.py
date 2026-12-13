@@ -28,6 +28,8 @@ from mission1.view_perception import load_net
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src/camera_perception_pkg/camera_perception_pkg'))
 from rear_lane import rear_lane  # noqa: E402
+REAR_NET = os.environ.get('REAR_NET')   # [추가 2026-12-14 사용자] 후방 그물(.pt, mission1/rear_net.py). 비우면 영상처리 rear_lane.py
+REAR_LOG = os.environ.get('REAR_LOG')   # 후방 출력 기록(.jsonl): 사진 시각·출력·그 시각 차 자세·마지막 전방 사진 시각(검증용)
 
 
 
@@ -60,6 +62,14 @@ class PerceptionNode(Node):
         for u in US:
             # raw=True: 초음파가 '감지 없음'(inf)을 보내도 읽을 수 있게 바이트로 받아 마지막 4바이트(거리)만 읽는다
             self.create_subscription(Range, f'/ultrasonic/{u}', lambda m, u=u: self.last.__setitem__(u, m), q, raw=True)
+        if REAR_NET:
+            from mission1.rear_net import RearNet
+            self.rear_net = RearNet().to(self.dev).eval()
+            self.rear_net.load_state_dict(torch.load(REAR_NET, map_location=self.dev))
+        self.front_stamp, self.poses = 0.0, []
+        if REAR_LOG:
+            self.rear_log = open(REAR_LOG, 'a', buffering=1)
+            self.create_subscription(Odometry, '/ego_pose', self.pose_cb, 10)
         self.create_subscription(Image, '/rear_camera/image_raw', self.rear_cb, q)
         self.create_subscription(Image, CAM_TOPIC, self.cb, q)
         self.pub = self.create_publisher(Float32MultiArray, 'mission1/perception', 1)
@@ -70,7 +80,23 @@ class PerceptionNode(Node):
             self.save = open(os.path.join(SAVE_DIR, 'samples.jsonl'), 'a')
             self.create_subscription(Odometry, '/ego_pose', lambda m: self.last.__setitem__('pose', m), 10)
 
+    def pose_cb(self, m):
+        p, o = m.pose.pose.position, m.pose.pose.orientation
+        yaw = 2 * np.arctan2(o.z, o.w)
+        self.poses = self.poses[-200:] + [(m.header.stamp.sec + m.header.stamp.nanosec * 1e-9, p.x, p.y, yaw)]
+
     def rear_cb(self, m):
+        if REAR_NET:
+            from mission1.rear_net import to_input
+            with torch.no_grad():
+                o = self.rear_net(to_input(to_bgr(m))[None].to(self.dev))[0].float().cpu().numpy()
+            # ↑ 후방 사진은 이미 자동노출을 거쳐 옴(camera_sim_node·실차 웹캠) → 밝기 맞춤 없이 그대로
+            self.rear = np.float32([1, o[1], o[2]]) if o[0] > 0 else np.zeros(3, np.float32)
+            if REAR_LOG:
+                t = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
+                near = min(self.poses, key=lambda q: abs(q[0] - t)) if self.poses else None
+                self.rear_log.write(json.dumps(dict(t=t, out=[float(v) for v in o], pose=near, front_t=self.front_stamp)) + '\n')
+            return
         r = rear_lane(to_bgr(m))
         if r is None:
             self.rear = np.zeros(3, np.float32)
@@ -81,6 +107,7 @@ class PerceptionNode(Node):
         self.rear = np.float32([1, off, head])
 
     def cb(self, m):
+        self.front_stamp = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
         if 'scan' not in self.last or not all(u in self.last for u in US):
             return
         num = lambda a: np.nan_to_num(np.asarray(a, np.float32), posinf=0.0)
