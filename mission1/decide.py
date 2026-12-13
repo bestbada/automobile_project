@@ -9,6 +9,7 @@ import collections
 import json
 import os
 import sys
+import time
 from multiprocessing import Pool
 
 import numpy as np
@@ -149,8 +150,22 @@ def rollout(args):
 
 
 # ■ 역할: 그물 혼자 운전시켜 결과를 센다(섞기 없음). shake=True면 학습 때와 같은 흔들기·확 꺾기를 넣는다(튼튼함 평가).
+PROGRESS = None                       # [추가 2026-12-13 사용자] 맵을 하나 끝낼 때마다 '<무엇> k/n 시각'을 덮어쓰는 파일(<폴더>/progress.txt)
+
+
+def run_maps(pool, jobs, what):
+    """pool.map(rollout, jobs)와 같은 결과(순서 같음). 맵마다 진행을 PROGRESS에 덮어씀"""
+    res = []
+    for k, x in enumerate(pool.imap(rollout, jobs), 1):
+        res.append(x)
+        if PROGRESS:
+            with open(PROGRESS, 'w') as f:
+                f.write(f'{what} {k}/{len(jobs)} {time.strftime("%H:%M:%S")}\n')
+    return res
+
+
 def evaluate(pool, state_dict, shake=False):
-    r = pool.map(rollout, [(s, 0.0, state_dict, 2 if shake else 0) for s in EVAL_SEEDS])
+    r = run_maps(pool, [(s, 0.0, state_dict, 2 if shake else 0) for s in EVAL_SEEDS], '튼튼함 평가' if shake else '평가')
     return collections.Counter(x[3] for x in r), [(s, x[3]) for s, x in zip(EVAL_SEEDS, r) if x[3] != 'finish']
 
 
@@ -210,13 +225,13 @@ def train(net, data, epochs, log, dup=None):
             loss.backward()
             opt.step()
             tot += loss.item() * len(y)
-        if ep % 5 == 4 or ep == epochs - 1:
-            log(f'  에폭 {ep + 1}/{epochs} 손실 {tot / len(idx):.4f} ({n}개{"" if dup is None else f", 회차 {dup[0]}부터 {dup[1]}배"})')
+        if True:                                         # [바꿈 2026-12-13 사용자] 5에폭마다 → 매 에폭, 시각과 함께(진행 보기 창 ~/cle53_data/progress.py)
+            log(f'  에폭 {ep + 1}/{epochs} {time.strftime("%H:%M:%S")} 손실 {tot / len(idx):.4f} ({n}개{"" if dup is None else f", 회차 {dup[0]}부터 {dup[1]}배"})')
     net.to('cpu')
 
 
 def main():
-    global HARD, KICK
+    global HARD, KICK, PROGRESS
     resume, HARD, KICK = '--resume' in sys.argv, '--hard' in sys.argv, '--nokick' not in sys.argv
     if HARD:
         judge.C['time_limit'] = 900.0
@@ -224,6 +239,7 @@ def main():
     out = a[0]
     rounds, n_map, procs = (int(a[i]) if len(a) > i else v for i, v in ((1, 4), (2, 60), (3, 6)))
     os.makedirs(out, exist_ok=True)
+    PROGRESS = os.path.join(out, 'progress.txt')
     torch.set_num_threads(procs)
     f = open(os.path.join(out, 'log.txt'), 'a', buffering=1)
 
@@ -263,7 +279,7 @@ def main():
             for j, (s, var, near, _) in enumerate(again):
                 k = n_map - 1 - j                                     # 뒤쪽(흔들기 안 하는 자리)부터 바꾼다
                 jobs[k] = (s, beta, sd, jobs[k][3], var, near)
-            res = pool.map(rollout, jobs)
+            res = run_maps(pool, jobs, f'회차 {r} 주행')
             count = {a[0]: a[3] for a in again}
             fails = [[j[0], j[4], j[5], count.get(j[0], 0) + 1] for j, x in zip(jobs, res) if x[3] != 'finish']
             stuck = [f for f in fails if f[3] >= 3]

@@ -8,6 +8,7 @@ import json
 import os
 # ↑ 파일 경로를 이어 붙이는 데 쓴다.
 import sys
+import time
 # ↑ 실행할 때 함께 적은 값(폴더 이름 등)을 읽는다.
 
 import cv2
@@ -349,6 +350,7 @@ def main():
             for k, v in parts.items():
                 total[k] = total.get(k, 0.0) + v.item() / len(train)
                 # ↑ 항목별 손실 평균을 모은다.
+        print(f'  에폭 {ep}/{epochs} {time.strftime("%H:%M:%S")}', flush=True)   # [추가 2026-12-13 사용자] 진행 보기 창(~/cle53_data/progress.py)이 읽음
         if ep % 20 == 0 or ep == epochs:
             # ↑ 20에폭마다, 그리고 마지막에 아래를 실행한다.
             print(f'[{ep}/{epochs}] 손실 ' + ' '.join(f'{k} {v:.3f}' for k, v in total.items()), flush=True)
