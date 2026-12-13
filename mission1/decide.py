@@ -32,6 +32,8 @@ HARD = False                          # --hard: 어려운 맵. main에서 Pool�
 YAWKICK = os.environ.get('YAWKICK') == '1'
 # ↑ [추가 2026-12-13 사용자: 확 꺾기 단계 99% 뒤 멈추지 말고 변수를 더 줘서 개선] 차체 방향 틀기: 학습 주행(확 꺾기 켠 맵)에서
 #   평균 10초(판단 0.1초 × 100번)에 한 번 차체 방향을 3~8° 순간적으로 돌린다(바퀴 미끄러짐·턱에 걸림 흉내). 기본 꺼짐(환경 변수 YAWKICK=1로 켬)
+SPOT = int(os.environ.get('SPOT', '0'))   # [추가 2026-12-13 사용자] 회차당 실패 지점 연습 맵 수(0이면 끔)
+spots_now = lambda: __import__('mission1.fail_spot', fromlist=['load']).load()
 KICK = True                           # --nokick: 학습 주행에서 확 꺾기를 끈다(천천히 밀기는 그대로). 튼튼함 평가는 늘 켬
 
 
@@ -119,7 +121,12 @@ def rollout(args):
         net.load_state_dict(state_dict)
         net.eval()
     env = Mission1Env()
-    obs, _ = env.reset(seed, make_track(seed, variant=variant) if variant else None)
+    if variant == 'spot':                              # [추가 2026-12-13 사용자] Gazebo 실패 지점 앞에서 시작해 그 구간만(mission1/fail_spot.py)
+        import mission1.fail_spot as fail_spot
+        tr, st0, _ = fail_spot.start(np.random.default_rng([seed, 9]))
+        obs, _ = env.reset(seed, tr, start=st0)
+    else:
+        obs, _ = env.reset(seed, make_track(seed, variant=variant) if variant else None)
     grids, vecs, ys, off, kick, trim = [], [], [], 0.0, 0.0, 0.0
     done = trunc = False
     while not (done or trunc):
@@ -270,6 +277,11 @@ def main():
             # [추가 2026-12-13 사용자] REDWAIT=1: 빨간불 많은 맵으로 모방학습(정답 운전사 정지 유지·신호 지연 고친 뒤). 3개 중 2개를 redwait로
             if os.environ.get('REDWAIT') == '1':
                 jobs = [j[:4] + ('redwait' if i % 3 else j[4],) + j[5:] for i, j in enumerate(jobs)]   # 어려운 맵에서는 3개 중 1개를 큰 차 많은 맵으로
+            # [추가 2026-12-13 사용자] SPOT=<개수>: Gazebo 실패 지점 연습(fail_spots.json). 흔들기 안 하는 자리 앞쪽부터 바꾼다(시작 상태를 따로 흔듦)
+            if SPOT and spots_now():
+                for i in range(SPOT):
+                    k = int(0.4 * n_map) + i
+                    jobs[k] = (jobs[k][0], beta, sd, 0, 'spot', 0.0)
             # [추가 2026-12-12 사용자 제안] 직전 회차 학습 주행에서 실패한 맵을 다시 달린다(맵 수의 1/3까지, 새 맵 자리를 대신함).
             #   평가 맵(EVAL_SEEDS)은 학습 주행에 없으니 섞이지 않는다. 회차마다 새로 실행되므로 파일로 넘긴다
             failf = os.path.join(out, 'failed_maps.json')
@@ -310,6 +322,10 @@ def main():
             torch.save(net.state_dict(), os.path.join(out, 'model.pt'))
             cnt, fails = evaluate(pool, net.state_dict())
             log(f'  평가(처음 보는 {"어려운 " if HARD else ""}맵 {len(EVAL_SEEDS)}개, 그물 혼자): {dict(cnt)}  실패 {fails}')
+            if SPOT and spots_now():                          # 실패 지점 성공률은 따로 센다(평가 맵 100개에는 공식 배치가 없음, 사용자)
+                n_sp = 10 * len(spots_now())
+                rs = run_maps(pool, [(s, 0.0, net.state_dict(), 0, 'spot') for s in range(9500, 9500 + n_sp)], '실패 지점 평가')
+                log(f'  실패 지점(공식 배치 {len(spots_now())}곳, {n_sp}번, 그물 혼자): {dict(collections.Counter(x[3] for x in rs))}')
             # 튼튼함 평가: 같은 맵에 확 꺾기를 켜고. 자동 스크립트가 읽는 위 줄과 문구가 겹치지 않게 한다
             cnt, fails = evaluate(pool, net.state_dict(), shake=True)
             log(f'  튼튼함(확 꺾기 켬, 같은 맵 {len(EVAL_SEEDS)}개): {dict(cnt)}  실패 {fails}')
