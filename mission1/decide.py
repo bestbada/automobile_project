@@ -335,6 +335,34 @@ def train(net, data, epochs, log, dup=None):
     net.to('cpu')
 
 
+# ■ 역할: [추가 2026-12-14 사용자] 가장 좋은 판단부 기록 + 나빠지면 되돌아가기(인지부처럼 가장 좋은 그물에서 이어 학습).
+#   비교 순서(사용자): 공식 배치 지연 시험 완주 수 우선 → 평가 맵 100 → 실패 지점 성공률 → 튼튼함.
+#   평가한 회차 그물은 out/models/r<회차>.pt로 백업. 최신이 가장 좋은 것보다 2번 연속 나쁘면 가장 좋은 그물로 되돌려 이어 감(데이터는 쌓인 그대로)
+BACK_AFTER = 2
+SCORE_KEYS = ('lag', 'eval', 'spot', 'robust')
+
+
+def keep_best(out, r, net, sc, log):
+    os.makedirs(os.path.join(out, 'models'), exist_ok=True)
+    torch.save(net.state_dict(), os.path.join(out, 'models', f'r{r}.pt'))
+    path = os.path.join(out, 'best.json')
+    best = json.load(open(path)) if os.path.exists(path) else None
+    key = lambda d: tuple(d.get(k, 0) for k in SCORE_KEYS)
+    if best is None or key(sc) >= key(best['score']):
+        best = dict(round=r, score=sc, worse=0)
+        torch.save(net.state_dict(), os.path.join(out, 'best.pt'))
+        log(f'  가장 좋은 판단부 = 회차 {r} {sc}')
+    else:
+        best['worse'] += 1
+        log(f'  가장 좋은 판단부(회차 {best["round"]} {best["score"]})보다 나쁨 {best["worse"]}번째: {sc}')
+        if best['worse'] >= BACK_AFTER:
+            net.load_state_dict(torch.load(os.path.join(out, 'best.pt')))
+            torch.save(net.state_dict(), os.path.join(out, 'model.pt'))     # 다시 켜져도 가장 좋은 그물에서 이어 가게
+            best['worse'] = 0
+            log(f'  → 가장 좋은 판단부(회차 {best["round"]})로 되돌려 이어 감')
+    json.dump(best, open(path, 'w'))
+
+
 def main():
     global HARD, KICK, PROGRESS
     resume, HARD, KICK = '--resume' in sys.argv, '--hard' in sys.argv, '--nokick' not in sys.argv
@@ -424,17 +452,23 @@ def main():
                 # ↑ [추가 2026-12-14 사용자] 평가(맵 100·실패 지점·튼튼함 100·지연 시험)는 EVAL_EVERY 회차에 한 번만(회차당 시간 줄이기)
                 log(f'  평가 건너뜀(EVAL_EVERY={EVAL_EVERY}, 회차 번호가 {EVAL_EVERY}의 배수일 때만 평가)')
                 continue
+            sc = {}
             cnt, fails = evaluate(pool, net.state_dict())
+            sc['eval'] = cnt['finish']
             log(f'  평가(처음 보는 {"어려운 " if HARD else ""}맵 {len(EVAL_SEEDS)}개, 그물 혼자): {dict(cnt)}  실패 {fails}')
             if SPOT and spots_now():                          # 실패 지점 성공률은 따로 센다(평가 맵 100개에는 공식 배치가 없음, 사용자)
                 n_sp = 10 * len(spots_now())
                 rs = run_maps(pool, [(s, 0.0, net.state_dict(), 0, 'spot') for s in range(9500, 9500 + n_sp)], '실패 지점 평가')
                 log(f'  실패 지점(공식 배치 {len(spots_now())}곳, {n_sp}번, 그물 혼자): {dict(collections.Counter(x[3] for x in rs))}')
+                sc['spot'] = sum(x[3] == 'finish' for x in rs) / n_sp
             # 튼튼함 평가: 같은 맵에 확 꺾기를 켜고. 자동 스크립트가 읽는 위 줄과 문구가 겹치지 않게 한다
             cnt, fails = evaluate(pool, net.state_dict(), shake=True)
+            sc['robust'] = cnt['finish']
             log(f'  튼튼함(확 꺾기 켬, 같은 맵 {len(EVAL_SEEDS)}개): {dict(cnt)}  실패 {fails}')
             cnt, low = official_lag_eval(pool, net.state_dict())
             log(f'  공식 배치 지연 시험(인지 0.1~0.4초 늦음, A·B 각 3번, 그물 혼자): {dict(cnt)}  장애물별 가장 좁은 간격(cm) {low}')
+            sc['lag'] = cnt['finish']
+            keep_best(out, r, net, sc, log)
 
 
 if __name__ == '__main__':
