@@ -46,6 +46,33 @@ def render(src):
     return out
 
 
+# ■ 역할: [추가 2026-12-14 사용자: 판단부 학습 격자 흐림을 GPU로] render의 흐리기 전 점 그림(uint8, 묶음 일꾼 몫)과
+#   GPU에서 묶음째 흐리기. 측정(22:49): 묶음 256 준비 64ms(일꾼 6) > GPU 학습 한 걸음 38ms 라 GPU가 기다렸다.
+#   흐림은 cv2.GaussianBlur(float, sigma 1)와 같은 9칸 커널·가장자리 반사(REFLECT_101 = torch 'reflect')
+def render_dots(src):
+    out = np.zeros((len(CHANNELS), *BEV_SHAPE), np.uint8)
+    for c, name in enumerate(CHANNELS):
+        ij = src.get(name)
+        if ij is not None and len(ij):
+            out[c, ij[:, 0], ij[:, 1]] = 1
+    return out
+
+
+_K = cv2.getGaussianKernel(9, SIGMA).ravel().astype(np.float32)
+
+
+def blur_gpu(dots):
+    import torch
+    import torch.nn.functional as F
+    x = dots.float()
+    k = torch.from_numpy(_K).to(x.device)
+    b, c, h, w = x.shape
+    ln = x[:, 1:].reshape(-1, 1, h, w)                         # 선 채널(장애물 말고)
+    ln = F.conv2d(F.pad(ln, (4, 4, 0, 0), mode='reflect'), k.view(1, 1, 1, 9))
+    ln = F.conv2d(F.pad(ln, (0, 0, 4, 4), mode='reflect'), k.view(1, 1, 9, 1))
+    return torch.cat([x[:, :1], (ln / float(_PEAK)).clamp(max=1.0).view(b, c - 1, h, w)], 1)
+
+
 # ■ 역할: [추가 2026-12-13] 인지 그물 격자 확률(5, 180, 200) → 판단부에 줄 칸 번호. 장애물은 0.5 넘는 칸 그대로.
 #   선·정지선은 그물이 정답 띠(약 3칸)를 그대로 흉내 내므로, 그대로 주면 render가 한 번 더 흐려 2.0배 굵어진다
 #   (2D 판단부 학습은 1칸짜리 점을 받았음). → 띠를 한 칸씩 깎고, 깎다 통째로 사라진 가는 부분은 되살린다.

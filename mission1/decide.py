@@ -23,7 +23,7 @@ import mission1.judge as judge
 from maps.trackgen import make_track
 from mission1.env import Mission1Env
 from mission1.expert import expert
-from mission1.bev import BEV_CELL, BEV_X, BEV_Y, cells, pack, render, unpack
+from mission1.bev import BEV_CELL, BEV_X, BEV_Y, blur_gpu, cells, pack, render, render_dots, unpack
 
 V_MAX = CFG['vehicle']['v_max']
 BETA = [1.0, 0.5, 0.25, 0.0]          # 회차별 정답 운전사가 직접 운전하는 비율(그 뒤 회차는 0)
@@ -264,8 +264,9 @@ def official_lag_eval(pool, state_dict, n=3):
 
 # ■ 역할: 회차 데이터들(칸 번호 묶음, 숫자, 정답)에서 한 걸음씩 꺼내 격자를 그려 준다(학습 일꾼이 나눠 그림)
 class Steps(torch.utils.data.Dataset):
-    def __init__(self, data):
+    def __init__(self, data, dots=False):
         self.data = data
+        self.dots = dots                     # True: 흐리기 전 점 그림(uint8)만, 흐림은 학습 쪽 GPU에서(blur_gpu)
         self.offs = np.cumsum([0] + [len(d[3]) for d in data])
         self.cell = [np.r_[0, np.cumsum(d[1].sum(1))] for d in data]
 
@@ -276,7 +277,9 @@ class Steps(torch.utils.data.Dataset):
         k = np.searchsorted(self.offs, i, 'right') - 1
         flat, n, v, y = self.data[k]
         j = i - self.offs[k]
-        return torch.from_numpy(render(unpack(flat, n, j, self.cell[k])).astype(np.float16)), torch.from_numpy(np.array(v[j])), torch.from_numpy(np.array(y[j]))
+        src = unpack(flat, n, j, self.cell[k])
+        g = render_dots(src) if self.dots else render(src).astype(np.float16)
+        return torch.from_numpy(g), torch.from_numpy(np.array(v[j])), torch.from_numpy(np.array(y[j]))
         # ↑ np.array: 디스크 배열(mmap, 읽기 전용)에서 한 줄을 복사해 넘긴다
 
 
@@ -308,20 +311,21 @@ def train_device():
 
 def train(net, data, epochs, log, dup=None):
     # data = 회차별 (칸 번호 flat, 걸음별 개수 n, 숫자, 정답). GPU가 있으면 GPU로 배운다(격자가 커져 CPU로는 회차당 몇 시간)
-    ds = Steps(data)
+    dev = train_device()
+    ds = Steps(data, dots=dev == 'cuda')
     n = len(ds)
     offs = ds.offs
     # dup=(회차, 배수): 그 회차부터의 데이터를 에폭마다 배수만큼 뽑는다(2026-12-12 사용자 결정: 차선 밖 물체 실패 기록 3배)
     idx = np.arange(n) if dup is None else np.concatenate([np.arange(offs[min(dup[0], len(data))])] + [np.arange(offs[min(dup[0], len(data))], n)] * dup[1])
-    dev = train_device()
     log(f'  학습 장치 {dev} (DECIDE_DEVICE={os.environ.get("DECIDE_DEVICE", "auto")})')
     net.to(dev)
     opt = torch.optim.AdamW(net.parameters(), 1e-3, weight_decay=1e-4)
     for ep in range(epochs):
         tot = 0.0
-        dl = torch.utils.data.DataLoader(ds, 256, sampler=np.random.permutation(idx).tolist(), num_workers=6)
+        dl = torch.utils.data.DataLoader(ds, 256, sampler=np.random.permutation(idx).tolist(), num_workers=6, pin_memory=ds.dots)
         for g, v, y in dl:
-            loss = loss_fn(net(g.to(dev), v.to(dev)), y.to(dev))
+            g = blur_gpu(g.to(dev, non_blocking=True)) if ds.dots else g.to(dev)
+            loss = loss_fn(net(g, v.to(dev)), y.to(dev))
             opt.zero_grad()
             loss.backward()
             opt.step()
