@@ -34,6 +34,9 @@ def track_of(layout):
     if layout.startswith('hard:'):
         from maps.trackgen import make_track
         return make_track(int(layout[5:]), variant='hard')
+    if layout.startswith('redwait:'):                  # [추가 2026-12-15] 빨간불 많은 어려운 맵(decide 학습 주행과 같음)
+        from maps.trackgen import make_track
+        return make_track(int(layout[8:]), variant='redwait')
     if layout.startswith('offrand:'):                  # [추가 2026-12-15] 공식 트랙 + 장애물 무작위(큰 평가 ②와 같은 맵)
         from mission1.explain_fail import make
         return make(int(layout[8:]), 'offrand')
@@ -102,7 +105,7 @@ def add(runs):
 def add_2d(path, seeds):
     """2D 큰 평가(eval_decide_big.py) 결과에서 고른 어려운 맵 실패를 더한다. 실패 자리 = 출발 s + 간 거리"""
     spots, rows = load(SPOTS_2D), {r[0]: r for r in json.load(open(path))}
-    kind = 'offrand' if 'offrand' in os.path.basename(path) else 'hard'
+    kind = next((v for v in ('offrand', 'redwait') if v in os.path.basename(path)), 'hard')
     for seed in seeds:
         r = rows[seed]
         if r[1] == 'finish':
