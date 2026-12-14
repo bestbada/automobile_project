@@ -34,7 +34,8 @@ YAWKICK = os.environ.get('YAWKICK') == '1'
 #   평균 10초(판단 0.1초 × 100번)에 한 번 차체 방향을 3~8° 순간적으로 돌린다(바퀴 미끄러짐·턱에 걸림 흉내). 기본 꺼짐(환경 변수 YAWKICK=1로 켬)
 SPOT, SPOT_REP = int(os.environ.get('SPOT', '0')), int(os.environ.get('SPOT_REP', '1'))   # [추가 2026-12-13 사용자] 회차당 실패 지점 연습 맵 수(0이면 끔)
 spots_now = lambda: __import__('mission1.fail_spot', fromlist=['load']).load()
-KICK = True                           # --nokick: 학습 주행에서 확 꺾기를 끈다(천천히 밀기는 그대로). 튼튼함 평가는 늘 켬
+EVAL_EVERY = int(os.environ.get('EVAL_EVERY', '1'))   # [추가 2026-12-14 사용자] 회차 끝 평가를 몇 회차에 한 번 할지(1=매 회차)
+KICK = True                          # --nokick: 학습 주행에서 확 꺾기를 끈다(천천히 밀기는 그대로). 튼튼함 평가는 늘 켬
 
 
 # [바꿈 2026-12-12 밤, 사용자 결정 '격자로 갈아엎자'] 입력 = 격자 5장(장애물·왼쪽 실선·점선·오른쪽 실선·정지선, 2.5cm, mission1/bev.py) + 숫자 25개.
@@ -403,6 +404,10 @@ def main():
             train(net, data, 30 if r == 0 else 10, log, tuple(map(int, open(dupf).read().split())) if os.path.exists(dupf) else None)
             net.eval()
             torch.save(net.state_dict(), os.path.join(out, 'model.pt'))
+            if r % EVAL_EVERY:
+                # ↑ [추가 2026-12-14 사용자] 평가(맵 100·실패 지점·튼튼함 100·지연 시험)는 EVAL_EVERY 회차에 한 번만(회차당 시간 줄이기)
+                log(f'  평가 건너뜀(EVAL_EVERY={EVAL_EVERY}, 회차 번호가 {EVAL_EVERY}의 배수일 때만 평가)')
+                continue
             cnt, fails = evaluate(pool, net.state_dict())
             log(f'  평가(처음 보는 {"어려운 " if HARD else ""}맵 {len(EVAL_SEEDS)}개, 그물 혼자): {dict(cnt)}  실패 {fails}')
             if SPOT and spots_now():                          # 실패 지점 성공률은 따로 센다(평가 맵 100개에는 공식 배치가 없음, 사용자)
