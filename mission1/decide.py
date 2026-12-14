@@ -295,6 +295,17 @@ def load_round(out, r):
     return tuple(np.load(path(k), mmap_mode='r') for k in ROUND_KEYS)
 
 
+# ■ 역할: [추가 2026-12-14 사용자: 상황에 따라 CPU·GPU 골라 학습] 회차마다 학습 직전에 고른다.
+#   DECIDE_DEVICE=cpu|cuda는 그대로, auto(기본)는 GPU가 있고 남은 GPU 메모리가 DECIDE_GPU_MIN_MB(기본 1500) 이상이며 Gazebo가 안 돌 때만 cuda
+def train_device():
+    want = os.environ.get('DECIDE_DEVICE', 'auto')
+    if want != 'auto' or not torch.cuda.is_available():
+        return want if want != 'auto' else 'cpu'
+    free = torch.cuda.mem_get_info()[0] / 2**20
+    gz = os.system('pgrep -x gzserver > /dev/null') == 0
+    return 'cuda' if free >= float(os.environ.get('DECIDE_GPU_MIN_MB', 1500)) and not gz else 'cpu'
+
+
 def train(net, data, epochs, log, dup=None):
     # data = 회차별 (칸 번호 flat, 걸음별 개수 n, 숫자, 정답). GPU가 있으면 GPU로 배운다(격자가 커져 CPU로는 회차당 몇 시간)
     ds = Steps(data)
@@ -302,7 +313,8 @@ def train(net, data, epochs, log, dup=None):
     offs = ds.offs
     # dup=(회차, 배수): 그 회차부터의 데이터를 에폭마다 배수만큼 뽑는다(2026-12-12 사용자 결정: 차선 밖 물체 실패 기록 3배)
     idx = np.arange(n) if dup is None else np.concatenate([np.arange(offs[min(dup[0], len(data))])] + [np.arange(offs[min(dup[0], len(data))], n)] * dup[1])
-    dev = 'cuda' if torch.cuda.is_available() else 'cpu'
+    dev = train_device()
+    log(f'  학습 장치 {dev} (DECIDE_DEVICE={os.environ.get("DECIDE_DEVICE", "auto")})')
     net.to(dev)
     opt = torch.optim.AdamW(net.parameters(), 1e-3, weight_decay=1e-4)
     for ep in range(epochs):
