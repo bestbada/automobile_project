@@ -73,7 +73,10 @@ def run_scenes(out, k):
     """시험 폴더 하나 → (장면 목록, 사진 시각 → 장면 번호 함수)"""
     cfg = json.load(open(os.path.join(out, 'config.json')))
     obst = cfg.get('OBST')
-    if obst:
+    hard = cfg.get('HARD_SPEC') and json.load(open(cfg['HARD_SPEC']))
+    if hard:
+        sc = hard['scene']                    # [추가 2026-12-14] 어려운 맵 구간: 신호등 자리는 명세 값 그대로(아래 LIGHT로 덮지 않음)
+    elif obst:
         sc = official_scene(obst, int(cfg.get('OBST_SEED') or 0))
     else:
         tr = official_track('A')
@@ -89,7 +92,8 @@ def run_scenes(out, k):
         s = json.loads(json.dumps(base))
         s['seed'] = 900000 + 2 * k + phase
         for i, st in enumerate(s['stops']):
-            st.update(LIGHT if i == 0 else dict(x=0.0, y=0.0, z=0.0, yaw=0.0, flip=False, size=1.0))
+            if not hard:
+                st.update(LIGHT if i == 0 else dict(x=0.0, y=0.0, z=0.0, yaw=0.0, flip=False, size=1.0))
             st['state'] = (state if light != 'old' else 'none') if i == 0 else 'none'   # 첫 정지선 = 신호등 정지선(s 24.3)
         scenes.append(s)
     return scenes, lambda t: scenes[int(switch is not None and t >= switch)]['seed']

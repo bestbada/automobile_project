@@ -72,6 +72,83 @@ def augment(raw, scene, pose, rng):
     return np.clip(img, 0, 255).astype(np.uint8)
 
 
+# ■ 역할: [추가 2026-12-14 사용자: 후방 변형도 GPU로] GPU 변형 계획(일꾼). augment와 같은 순서로 난수를 뽑고 무작위 값·작은 그림만 만든다.
+#   원본 크기 화소 계산은 finish_gpu가 묶음째로(전방 gpu_aug와 같은 _one). 다른 점(의도): 화소 노이즈는 GPU 난수(값만 다르고 분포 같음)
+def plan(raw, scene, pose, rng):
+    from mission1.gpu_aug import I, QH, QW, blank, glare_low
+    h, w = raw.shape[:2]
+    p = blank()
+    v = p['pv']
+    v[I['aug']] = 1
+    q = (0.0, 0.0, np.sin(pose[2] / 2), np.cos(pose[2] / 2))
+    sun = rng.uniform(0, 1.5) * max(scene['sun']['diffuse']) / RENDER_K
+    if sun > 0:                                       # glare()는 세기 0 이하면 None
+        v[I['glare']] = 1
+        p['glow'] = glare_low(sun_in_camera(scene['sun']['direction'], q, np.pi, CAM['pitch']), sun)
+    v[I['gain_u']] = rng.uniform(95, 190)
+    v[I['blue']] = rng.uniform(-.06, .24)
+    v[I['green']] = rng.uniform(-.1, .1)
+    # --- venue_look(바닥 = 화면 전체, 같은 순서) ---
+    if rng.random() < .25:
+        v[I['red_on']], v[I['red_k']] = 1, rng.uniform(.1, .35)
+    if rng.random() < .7:
+        c = np.zeros((QH, QW), np.float32)
+        for _ in range(rng.integers(2, 9)):
+            pts = rng.uniform([0, 0], [w // 4, h // 4], (rng.integers(3, 6), 2)).astype(np.int32)
+            cv2.polylines(c, [pts], False, 1.0, int(rng.integers(1, 4)))
+        if rng.random() < .3:
+            pts = rng.uniform([0, 0], [w // 4, h // 4], (3, 2)).astype(np.int32)
+            cv2.polylines(c, [pts], False, 2.5, int(rng.integers(5, 10)))
+        c = cv2.GaussianBlur(c, (0, 0), rng.uniform(1.5, 4))
+        a = rng.uniform(0, 2 * np.pi)
+        e = np.cos(a) * cv2.Sobel(c, cv2.CV_32F, 1, 0) + np.sin(a) * cv2.Sobel(c, cv2.CV_32F, 0, 1)
+        p['quart'][0] = e / (np.abs(e).max() + 1e-6)
+        v[I['wr_on']], v[I['wr_s']] = 1, rng.uniform(.06, .30)
+        if rng.random() < .4:
+            p['quart'][1], p['quart'][2] = cv2.Sobel(c, cv2.CV_32F, 1, 0), cv2.Sobel(c, cv2.CV_32F, 0, 1)
+            p['zone'] = rng.uniform(0, 1, (3, 4)).astype(np.float32)
+            v[I['warp_on']], v[I['warp_amp']] = 1, rng.uniform(4, 20)
+    if rng.random() < .4:
+        s = np.zeros((h, w), np.float32)
+        for _ in range(rng.integers(1, 4)):
+            cv2.ellipse(s, (int(rng.uniform(0, w)), int(rng.uniform(h * .3, h))),
+                        (int(rng.uniform(20, 120)), int(rng.uniform(4, 25))), rng.uniform(-40, 40), 0, 360, 1.0, -1)
+        p['masks'] |= (s > 0).astype(np.uint8) * 2
+        v[I['refl_on']], v[I['refl_sig']], v[I['refl_str']] = 1, rng.uniform(6, 20), rng.uniform(20, 90)
+    if rng.random() < .3:
+        v[I['blur_on']], v[I['blur_sig']] = 1, rng.uniform(.6, 1.8)
+    # CPU판은 여기서 standard_normal(사진 크기)을 먼저 뽑는다. GPU판은 노이즈를 GPU 난수로 만들어 뽑지 않음
+    v[I['noise']] = rng.uniform(0, 6)
+    return p
+
+
+_RC = {}
+
+
+# ■ 역할: 묶음 마무리(GPU). b = 일꾼이 낸 dict(raw=(B,H,W,3) uint8 + 계획). augment → to_input과 같은 계산 → (B, 3, 144, 256) 0~1 RGB
+def finish_gpu(b, dev, noise=True):
+    from mission1.gpu_aug import _area, _consts, _one
+    from mission1.labels import H, W
+    if dev not in _RC:
+        c = dict(_consts(dev))
+        c['floor'] = torch.ones_like(c['floor'])                     # 후방은 화면 전체가 바닥(augment의 venue_look(floor=1)과 같음)
+        c['ry'], c['rx'] = (torch.as_tensor(_area(s, d), dtype=torch.float32, device=dev) for s, d in ((H, IN_H), (W, IN_W)))
+        _RC[dev] = c
+    c = _RC[dev]
+    imgs = []
+    for n in range(len(b['raw'])):
+        img = b['raw'][n].to(dev, non_blocking=True).permute(2, 0, 1).float()
+        img = _one(img, b['pv'][n].numpy(), b['masks'][n].to(dev), b['quart'][n].to(dev), b['zone'][n].to(dev), b['glow'][n].to(dev), c, noise)
+        imgs.append(img)
+    img = torch.round(c['ry'] @ torch.stack(imgs) @ c['rx'].T)
+    # ↑ to_input의 cv2.resize(INTER_AREA, uint8 반올림)
+    return img.flip(1) / 255
+    # ↑ BGR → RGB, 0~1
+
+
+GPU_AUG = os.environ.get('REAR_GPU_AUG', '1') == '1'   # [추가 2026-12-14] 0이면 예전 CPU 변형(비교·확인용)
+
+
 # ■ 역할: 평가·실행용 밝기 맞춤. 실행 때 후방 사진은 이미 자동노출을 거쳐 오므로(camera_sim_node·실차 웹캠) 그대로 둔다(auto=False)
 def expose(raw, target=125.0):
     meter = (cv2.cvtColor(raw, cv2.COLOR_BGR2GRAY).astype(np.float32) * METER_W).sum()
@@ -111,6 +188,8 @@ class Shots(Dataset):
     def __getitem__(self, k):
         r = self.rows[k]
         raw = cv2.imread(r['path'])
+        if self.aug and GPU_AUG:                      # 일꾼은 계획만, 화소 계산은 학습 반복에서 finish_gpu(GPU)
+            return dict(raw=torch.from_numpy(raw), **plan(raw, r['sc'], r['pose'], self.rng)), torch.from_numpy(r['y'])
         img = augment(raw, r['sc'], r['pose'], self.rng) if self.aug else expose(raw)
         return to_input(img), torch.from_numpy(r['y'])
 
@@ -170,8 +249,8 @@ def main():
         return
     epochs = int(sys.argv[3])
     tr, va = load(sys.argv[4:])
-    print(f'학습 {len(tr)}장, 평가 {len(va)}장, {dev}', flush=True)
-    dl = DataLoader(Shots(tr, True), 32, shuffle=True, num_workers=int(os.environ.get('REAR_WORKERS', 4)), drop_last=True,
+    print(f'학습 {len(tr)}장, 평가 {len(va)}장, {dev}, 변형 {"GPU" if GPU_AUG else "CPU"}', flush=True)
+    dl = DataLoader(Shots(tr, True), 32, shuffle=True, num_workers=int(os.environ.get('REAR_WORKERS', 4)), drop_last=True, pin_memory=GPU_AUG,
                     persistent_workers=True, worker_init_fn=lambda i: setattr(dl.dataset, 'rng', np.random.default_rng(int(time.time() * 1e3) % 2**31 + i)))
     if os.environ.get('REAR_INIT'):                          # [추가 2026-12-14] 저장된 그물에서 이어서 학습(전방 train.py --init과 같음)
         net.load_state_dict(torch.load(os.environ['REAR_INIT'], map_location=dev))
@@ -184,7 +263,8 @@ def main():
     for ep in range(1, epochs + 1):
         tot = 0.0
         for x, y in dl:
-            loss = loss_fn(net(x.to(dev)), y.to(dev))
+            x = finish_gpu(x, dev) if GPU_AUG else x.to(dev)
+            loss = loss_fn(net(x), y.to(dev))
             opt.zero_grad(); loss.backward(); opt.step(); sched.step()
             tot += float(loss)
         print(f'[{ep}/{epochs}] {time.strftime("%H:%M:%S")} 손실 {tot / len(dl):.4f}', flush=True)

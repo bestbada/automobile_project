@@ -95,7 +95,14 @@ class PerceptionNode(Node):
             if REAR_LOG:
                 t = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
                 near = min(self.poses, key=lambda q: abs(q[0] - t)) if self.poses else None
-                self.rear_log.write(json.dumps(dict(t=t, out=[float(v) for v in o], pose=near, front_t=self.front_stamp)) + '\n')
+                rec = dict(t=t, out=[float(v) for v in o], pose=near, front_t=self.front_stamp)
+                if SAVE_DIR:                    # [추가 2026-12-14 사용자] 후방도 검토로 채점·이어 학습: 원본 사진을 SAVE_EVERY장마다 저장
+                    self.rn = getattr(self, 'rn', -1) + 1
+                    if self.rn % SAVE_EVERY == 0:
+                        rec['img'] = f'rear/{self.rn:05d}.png'
+                        os.makedirs(os.path.join(SAVE_DIR, 'rear'), exist_ok=True)
+                        cv2.imwrite(os.path.join(SAVE_DIR, rec['img']), to_bgr(m))
+                self.rear_log.write(json.dumps(rec) + '\n')
             return
         r = rear_lane(to_bgr(m))
         if r is None:

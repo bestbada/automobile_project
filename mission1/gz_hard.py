@@ -75,6 +75,27 @@ def find(out, nets, procs):
         print(i, sp['seed'], sp['variant'], f"s={sp['s']:.1f}", '실패한 그물', sp['nets'], [x['result'] for x in sp['fails']])
 
 
+# ---------- 1b) 무작위 자리(2026-12-14 사용자: 검토를 공식 트랙 말고 다른 맵에서도). 2D 주행 없이 find와 같은 모양의 결과 ----------
+def pick(out, n, seed=0):
+    """평가 어려운 맵(EVAL_SEEDS)에서 장애물이 1개 이상 든 20m 구간 n개를 무작위로 고른다. 출발 차로는 무작위"""
+    from maps.trackgen import make_track
+    from mission1.decide import EVAL_SEEDS
+    rng = np.random.default_rng(seed)
+    spots = []
+    while len(spots) < n:
+        ms = int(rng.choice(list(EVAL_SEEDS)))
+        tr = make_track(ms, variant='hard')
+        s = float(rng.uniform(SEG, tr.length - SEG))
+        if not any(abs(o.s - s) < SEG - 3 for o in tr.obstacles):
+            continue                                   # 장애물 없는 구간은 건너뜀(인지·판단 둘 다 볼 거리가 적음)
+        lane = int(rng.integers(2))
+        sd = [(s - SEG, float(tr.lane_d(lane)))]
+        spots.append(dict(seed=ms, variant='hard', near=0.0, s=s, nets=['random'], fails=[dict(net='random', result='pick', s=s, sd=sd)]))
+    json.dump(dict(nets={}, n_maps=n, spots=spots), open(out, 'w'), ensure_ascii=False)
+    for i, sp in enumerate(spots):
+        print(i, sp['seed'], f"s={sp['s']:.1f}")
+
+
 # ---------- 2) 구간 장면 + 가장 껄끄러운 신호등 ----------
 def worst_light(tr, s0, s1, obstacles):
     """정지선 자리 s와 신호등(뒤 거리·높이·크기·뒤집기) 중 빨간 등이 가장 늦게 보이는 것. 두 차로 중 더 일찍 보이는 쪽을 그 자리의 값으로"""
@@ -161,6 +182,8 @@ if __name__ == '__main__':
     procs = int(next((x[8:] for x in sys.argv if x.startswith('--procs=')), 4))
     if a[0] == 'find':
         find(a[1], dict(x.split('=', 1) for x in a[2:]), procs)
+    elif a[0] == 'pick':
+        pick(a[1], int(a[2]), int(a[3]) if len(a) > 3 else 0)
     elif a[0] == 'spec':
         spec(a[1], int(a[2]), a[3])
     elif a[0] == 'world':
