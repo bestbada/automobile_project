@@ -32,7 +32,12 @@ HARD = False                          # --hard: 어려운 맵. main에서 Pool�
 YAWKICK = os.environ.get('YAWKICK') == '1'
 # ↑ [추가 2026-12-13 사용자: 확 꺾기 단계 99% 뒤 멈추지 말고 변수를 더 줘서 개선] 차체 방향 틀기: 학습 주행(확 꺾기 켠 맵)에서
 #   평균 10초(판단 0.1초 × 100번)에 한 번 차체 방향을 3~8° 순간적으로 돌린다(바퀴 미끄러짐·턱에 걸림 흉내). 기본 꺼짐(환경 변수 YAWKICK=1로 켬)
-SPOT, SPOT_REP = int(os.environ.get('SPOT', '0')), int(os.environ.get('SPOT_REP', '1'))   # [추가 2026-12-13 사용자] 회차당 실패 지점 연습 맵 수(0이면 끔)
+SPOT, SPOT_REP = int(os.environ.get('SPOT', '0')), int(os.environ.get('SPOT_REP', '1'))
+SPOT2D = int(os.environ.get('SPOT2D', '0'))
+# ↑ [추가 2026-12-15 사용자] 회차당 2D 큰 평가 실패 지점 연습 맵 수(fail_spots_2d.json). 평가에는 안 넣음(회차끼리 비교되게)
+PREV_DROP = float(os.environ.get('PREV_DROP', '0'))
+# ↑ [추가 2026-12-15 사용자] 학습 때 이 비율의 걸음에서 직전 경로(숫자 13~22번) 10개를 0으로. 직전 경로 베끼기(차로 고집, 큰 평가 ② 근접 10판) 대책.
+#   달릴 때(평가·Gazebo·실차)는 지우지 않는다   # [추가 2026-12-13 사용자] 회차당 실패 지점 연습 맵 수(0이면 끔)
 spots_now = lambda: __import__('mission1.fail_spot', fromlist=['load']).load()
 EVAL_EVERY = int(os.environ.get('EVAL_EVERY', '1'))   # [추가 2026-12-14 사용자] 회차 끝 평가를 몇 회차에 한 번 할지(1=매 회차)
 KICK = True                          # --nokick: 학습 주행에서 확 꺾기를 끈다(천천히 밀기는 그대로). 튼튼함 평가는 늘 켬
@@ -157,9 +162,9 @@ def lag_obs(hist, obs, rng, state):
 def rollout(args):
     seed, beta, state_dict, shake, *rest = args
     variant = (rest[0] if rest and rest[0] else ('hard' if HARD else None))   # 맵 변형(maps/track.yaml의 묶음 이름). 어려운 맵 기본은 hard
-    if variant == 'spot' and len(rest) > 2 and rest[2] > 1:
+    if variant in ('spot', 'spot2d') and len(rest) > 2 and rest[2] > 1:
         # [추가 2026-12-13 사용자] SPOT_REP: 실패 지점 연습 맵 하나가 그 구간을 여러 번(시작 상태는 매번 다름). 결과는 처음 실패한 것
-        parts = [rollout((seed + 100000 * k, beta, state_dict, shake, 'spot', rest[1])) for k in range(rest[2])]
+        parts = [rollout((seed + 100000 * k, beta, state_dict, shake, variant, rest[1])) for k in range(rest[2])]
         bad = [x[3] for x in parts if x[3] != 'finish']
         return ((np.concatenate([x[0][0] for x in parts]), np.concatenate([x[0][1] for x in parts])),
                 np.concatenate([x[1] for x in parts]), np.concatenate([x[2] for x in parts]), bad[0] if bad else 'finish')
@@ -175,9 +180,10 @@ def rollout(args):
         net.load_state_dict(state_dict)
         net.eval()
     env = Mission1Env()
-    if variant == 'spot':                              # [추가 2026-12-13 사용자] Gazebo 실패 지점 앞에서 시작해 그 구간만(mission1/fail_spot.py)
+    if variant in ('spot', 'spot2d'):                  # [추가 2026-12-13 사용자] Gazebo 실패 지점 앞에서 시작해 그 구간만(mission1/fail_spot.py)
         import mission1.fail_spot as fail_spot
-        tr, st0, _ = fail_spot.start(np.random.default_rng([seed, 9]))
+        tr, st0, _ = fail_spot.start(np.random.default_rng([seed, 9]), fail_spot.load(fail_spot.SPOTS_2D) if variant == 'spot2d' else None)
+        # ↑ [추가 2026-12-15 사용자] spot2d = 2D 큰 평가 실패 지점(fail_spots_2d.json)
         obs, _ = env.reset(seed, tr, start=st0)
     else:
         obs, _ = env.reset(seed, make_track(seed, variant=variant) if variant else None)
@@ -308,6 +314,12 @@ def load_round(out, r):
 
 # ■ 역할: [추가 2026-12-14 사용자: 상황에 따라 CPU·GPU 골라 학습] 회차마다 학습 직전에 고른다.
 #   DECIDE_DEVICE=cpu|cuda는 그대로, auto(기본)는 GPU가 있고 남은 GPU 메모리가 DECIDE_GPU_MIN_MB(기본 1500) 이상이며 Gazebo가 안 돌 때만 cuda
+def fail_spot_2d():
+    """2D 큰 평가 실패 지점 목록이 있으면 True"""
+    import mission1.fail_spot as fail_spot
+    return bool(fail_spot.load(fail_spot.SPOTS_2D))
+
+
 def train_device():
     want = os.environ.get('DECIDE_DEVICE', 'auto')
     if want != 'auto' or not torch.cuda.is_available():
@@ -333,7 +345,10 @@ def train(net, data, epochs, log, dup=None):
         dl = torch.utils.data.DataLoader(ds, 256, sampler=np.random.permutation(idx).tolist(), num_workers=6, pin_memory=ds.dots)
         for g, v, y in dl:
             g = blur_gpu(g.to(dev, non_blocking=True)) if ds.dots else g.to(dev)
-            loss = loss_fn(net(g, v.to(dev)), y.to(dev))
+            v = v.to(dev)
+            if PREV_DROP:
+                v[torch.rand(len(v), device=dev) < PREV_DROP, 13:23] = 0.0     # 직전 경로 지우기(설명은 위 PREV_DROP)
+            loss = loss_fn(net(g, v), y.to(dev))
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -416,6 +431,10 @@ def main():
                 for i in range(SPOT):
                     k = int(0.4 * n_map) + i
                     jobs[k] = (jobs[k][0], beta, sd, 0, 'spot', 0.0, SPOT_REP)
+            if SPOT2D and fail_spot_2d():                     # [추가 2026-12-15 사용자] 큰 평가 실패 지점 연습(뒤쪽 다시 달리기와 겹치면 그쪽이 덮음)
+                for i in range(SPOT2D):
+                    k = int(0.4 * n_map) + SPOT + i
+                    jobs[k] = (jobs[k][0], beta, sd, 0, 'spot2d', 0.0, SPOT_REP)
             # [추가 2026-12-12 사용자 제안] 직전 회차 학습 주행에서 실패한 맵을 다시 달린다(맵 수의 1/3까지, 새 맵 자리를 대신함).
             #   평가 맵(EVAL_SEEDS)은 학습 주행에 없으니 섞이지 않는다. 회차마다 새로 실행되므로 파일로 넘긴다
             failf = os.path.join(out, 'failed_maps.json')

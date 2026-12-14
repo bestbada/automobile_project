@@ -3,6 +3,7 @@
 실패 지점 목록 = ~/cle53_data/fail_spots.json  [{"layout": "A"|"B"|"hard:<씨앗>", "s": 실패한 곳(트랙 s, 차 앞 끝 m), "from": [시험 폴더...]}]
   [추가 2026-12-14 사용자] "hard:<씨앗>" = 2D 어려운 맵(make_track(씨앗, variant='hard'))의 실패 자리. 규칙 7대로 원인을 가린 실패만 넣는다
   더하기: python3 -m mission1.fail_spot --2d <큰 평가 결과 json> <씨앗...>  (결과 줄 = [씨앗, 결과, 실선 밟음, 최소 간격 cm, 간 거리 m])
+    → fail_spots_2d.json(학습 연습만). 파일 이름에 offrand가 있으면 "offrand:<씨앗>"(공식 트랙 + 장애물 무작위)
   더하기(저장소 루트): python3 -m mission1.fail_spot <Gazebo 시험 폴더...>   (config.json의 OBST, nets.csv 마지막 위치)
   1.5m 안에 이미 있는 지점이면 새로 만들지 않고 from에만 더한다.
 시작 상태: 정답 운전사가 같은 공식 배치를 처음부터 달린 궤적에서, 실패 지점 2~4m 앞 상태 하나를 골라
@@ -18,19 +19,24 @@ from common.config import CFG
 from maps.trackgen import official_track
 
 SPOTS = os.path.expanduser(os.environ.get('SPOTS', '~/cle53_data/fail_spots.json'))
+SPOTS_2D = os.path.expanduser(os.environ.get('SPOTS_2D', '~/cle53_data/fail_spots_2d.json'))
+# ↑ [추가 2026-12-15 사용자] 2D 큰 평가 실패 지점은 따로: 학습 연습(decide SPOT2D)에만 쓰고, 실패 지점 평가(Gazebo 자리)는 그대로 두어 회차끼리 비교되게
 FRONT = CFG['vehicle']['front']
 BEFORE, AFTER = (2.0, 4.0), 3.0
 _traj = {}                                             # 공식 배치마다 정답 운전사 궤적(일꾼 프로세스 안에서 한 번)
 
 
-def load():
-    return json.load(open(SPOTS)) if os.path.exists(SPOTS) else []
+def load(path=SPOTS):
+    return json.load(open(path)) if os.path.exists(path) else []
 
 
 def track_of(layout):
     if layout.startswith('hard:'):
         from maps.trackgen import make_track
         return make_track(int(layout[5:]), variant='hard')
+    if layout.startswith('offrand:'):                  # [추가 2026-12-15] 공식 트랙 + 장애물 무작위(큰 평가 ②와 같은 맵)
+        from mission1.explain_fail import make
+        return make(int(layout[8:]), 'offrand')
     return official_track(layout)
 
 
@@ -95,18 +101,19 @@ def add(runs):
 
 def add_2d(path, seeds):
     """2D 큰 평가(eval_decide_big.py) 결과에서 고른 어려운 맵 실패를 더한다. 실패 자리 = 출발 s + 간 거리"""
-    spots, rows = load(), {r[0]: r for r in json.load(open(path))}
+    spots, rows = load(SPOTS_2D), {r[0]: r for r in json.load(open(path))}
+    kind = 'offrand' if 'offrand' in os.path.basename(path) else 'hard'
     for seed in seeds:
         r = rows[seed]
         if r[1] == 'finish':
             print(f'{seed}: 완주라 건너뜀'); continue
-        lay, tr = f'hard:{seed}', track_of(f'hard:{seed}')
+        lay = f'{kind}:{seed}'; tr = track_of(lay)
         s = round(float((tr.start_s + r[4]) % tr.length), 2)
         if not any(p['layout'] == lay and abs(p['s'] - s) < 1.5 for p in spots):
             spots.append(dict(layout=lay, s=s, **{'from': [f'{os.path.basename(path)}:{r[1]}']}))
         print(f'{seed}: {r[1]}, s {s}m')
-    json.dump(spots, open(SPOTS, 'w'), ensure_ascii=False, indent=1)
-    print(f'실패 지점 {len(spots)}곳 → {SPOTS}')
+    json.dump(spots, open(SPOTS_2D, 'w'), ensure_ascii=False, indent=1)
+    print(f'2D 실패 지점 {len(spots)}곳 → {SPOTS_2D}')
 
 
 if __name__ == '__main__':
