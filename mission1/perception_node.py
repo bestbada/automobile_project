@@ -15,7 +15,7 @@ import numpy as np
 import rclpy
 import torch
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import QoSProfile, qos_profile_sensor_data
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Image, LaserScan, Range
 from std_msgs.msg import Float32MultiArray
@@ -44,6 +44,7 @@ BRIGHTEN = os.environ.get('BRIGHTEN', '1') != '0'
 #   Gazebo 시험 장면에서 인지가 틀린 사진만 골라 추가 학습하려고(사용자). 장면(scene) 번호와 scenes.jsonl은 시험이 끝난 뒤 붙인다.
 #   그물 출력도 같이 적어(pred) 다시 돌리지 않고 실패를 고를 수 있게 한다. 실차(ROS 위치 토픽 없음)에서는 쓰지 않는다
 SAVE_DIR, SAVE_EVERY = os.environ.get('SAVE_DIR'), int(os.environ.get('SAVE_EVERY', '3'))
+PNG_FAST = [cv2.IMWRITE_PNG_COMPRESSION, 1]   # [추가 2026-12-15] 무손실 그대로, 압축만 약하게: 검토 중 저장 시간 줄임(기본 3)
 
 
 def to_bgr(m):
@@ -70,8 +71,10 @@ class PerceptionNode(Node):
         if REAR_LOG:
             self.rear_log = open(REAR_LOG, 'a', buffering=1)
             self.create_subscription(Odometry, '/ego_pose', self.pose_cb, 10)
-        self.create_subscription(Image, '/rear_camera/image_raw', self.rear_cb, q)
-        self.create_subscription(Image, CAM_TOPIC, self.cb, q)
+        q1 = QoSProfile(depth=1, reliability=q.reliability, history=q.history, durability=q.durability)
+        # ↑ [바꿈 2026-12-15 사용자] 카메라는 1장만 보관: 큐 5장이면 처리(약 0.1초)가 밀릴 때 옛 사진부터 꺼내 인지가 늦어짐
+        self.create_subscription(Image, '/rear_camera/image_raw', self.rear_cb, q1)
+        self.create_subscription(Image, CAM_TOPIC, self.cb, q1)
         self.pub = self.create_publisher(Float32MultiArray, 'mission1/perception', 1)
         self.bev_pub = self.create_publisher(Float32MultiArray, 'mission1/bev', 1)
         self.n, self.t0 = 0, time.time()
@@ -101,7 +104,7 @@ class PerceptionNode(Node):
                     if self.rn % SAVE_EVERY == 0:
                         rec['img'] = f'rear/{self.rn:05d}.png'
                         os.makedirs(os.path.join(SAVE_DIR, 'rear'), exist_ok=True)
-                        cv2.imwrite(os.path.join(SAVE_DIR, rec['img']), to_bgr(m))
+                        cv2.imwrite(os.path.join(SAVE_DIR, rec['img']), to_bgr(m), PNG_FAST)
                 self.rear_log.write(json.dumps(rec) + '\n')
             return
         r = rear_lane(to_bgr(m))
@@ -145,7 +148,7 @@ class PerceptionNode(Node):
         p, o = self.last['pose'].pose.pose.position, self.last['pose'].pose.pose.orientation
         pose = [p.x, p.y, float(np.arctan2(2 * (o.w * o.z + o.x * o.y), 1 - 2 * (o.y ** 2 + o.z ** 2)))]   # capture.pose와 같은 계산
         name = f'img/{self.n:05d}.png'
-        cv2.imwrite(os.path.join(SAVE_DIR, name), to_bgr(m))                    # 보정 전 원본(촬영 사진과 같음)
+        cv2.imwrite(os.path.join(SAVE_DIR, name), to_bgr(m), PNG_FAST)                 # 보정 전 원본(촬영 사진과 같음)
         st = lambda h: h.stamp.sec + h.stamp.nanosec * 1e-9
         self.save.write(json.dumps(dict(img=name, pose=pose, scan=np.round(scan, 3).tolist(), us=np.round(us, 3).tolist(),
                                         t=st(m.header), t_pose=st(self.last['pose'].header),
