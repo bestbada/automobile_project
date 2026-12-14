@@ -13,7 +13,7 @@ Feature Ablation(입력 묶음 하나를 지우면 출력이 얼마나 바뀌나
   4. Integrated Gradients(결정적 순간): 기준 = 아무것도 안 보이는 입력(격자 0, 숫자 0). 기준 → 실제 입력을 128단계로 나눠
      기울기를 평균하고 (실제 - 기준)을 곱해 칸·숫자마다 몫. 몫을 다 더하면 '실제 출력 - 기준 출력'과 같다(완비성, 표에 오차 적음)
 ■ 결과: <폴더>/표.md(판마다 한 줄 + 종류별 묶음), 그림 <씨앗>.png(격자·두 경로 | IG 칸별 몫 | Feature Ablation 막대), rows.json
-사용(저장소 루트): timeout 7200 nice python3 -m mission1.explain_fail <판단 .pt> <큰 평가 .jsonl> <출력 폴더> [--procs=1] [--max=60] [--variant=offrand|hard|redwait]
+사용(저장소 루트): timeout 7200 nice python3 -m mission1.explain_fail <판단 .pt> <큰 평가 .jsonl> <출력 폴더> [--procs=1] [--max=60] [--variant=offrand|hard|redwait|extreme]
 정답 운전사 혼자 같은 맵도 달려(rows의 expert), 정답은 완주한 실패 씨앗을 spot_seeds.txt에 남긴다(실패 지점 연습 후보)"""
 import collections
 import json
@@ -158,7 +158,7 @@ def main():
     a = [x for x in sys.argv[1:] if not x.startswith('--')]
     opt = dict(x[2:].split('=', 1) for x in sys.argv[1:] if x.startswith('--'))
     pt, src, out = a
-    variant = opt.get('variant', next((v for v in ('offrand', 'redwait') if v in os.path.basename(src)), 'hard'))
+    variant = opt.get('variant', next((v for v in ('offrand', 'redwait', 'extreme') if v in os.path.basename(src)), 'hard'))
     os.makedirs(out, exist_ok=True)
     big = {r[0]: r for r in map(json.loads, open(src))}
     fails = [s for s, r in sorted(big.items()) if r[1] != 'finish'][:int(opt.get('max', 60))]

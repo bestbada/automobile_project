@@ -36,6 +36,10 @@ SPOT, SPOT_REP = int(os.environ.get('SPOT', '0')), int(os.environ.get('SPOT_REP'
 SPOT2D = int(os.environ.get('SPOT2D', '0'))
 # ↑ [추가 2026-12-15 사용자] 회차당 2D 큰 평가 실패 지점 연습 맵 수(fail_spots_2d.json). 평가에는 안 넣음(회차끼리 비교되게)
 PREV_DROP = float(os.environ.get('PREV_DROP', '0'))
+# [추가 2026-12-15 사용자] EXTREME=<비율>: 학습 주행 맵 중 이 비율을 매우 어려운 맵(maps/track.yaml extreme)으로.
+#   정답 운전사가 완주한 씨앗만 쓴다(EXTREME_SEEDS = mission1/extreme_maps.py 출력 json의 finish 목록). 회차마다 목록에서 이어서 뽑음
+EXTREME = float(os.environ.get('EXTREME', '0'))
+EXTREME_SEEDS = os.environ.get('EXTREME_SEEDS', os.path.expanduser('~/cle53_data/extreme_train.json'))
 # ↑ [추가 2026-12-15 사용자] 학습 때 이 비율의 걸음에서 직전 경로(숫자 13~22번) 10개를 0으로. 직전 경로 베끼기(차로 고집, 큰 평가 ② 근접 10판) 대책.
 #   달릴 때(평가·Gazebo·실차)는 지우지 않는다   # [추가 2026-12-13 사용자] 회차당 실패 지점 연습 맵 수(0이면 끔)
 spots_now = lambda: __import__('mission1.fail_spot', fromlist=['load']).load()
@@ -426,6 +430,11 @@ def main():
             # [추가 2026-12-13 사용자] REDWAIT=1: 빨간불 많은 맵으로 모방학습(정답 운전사 정지 유지·신호 지연 고친 뒤). 3개 중 2개를 redwait로
             if os.environ.get('REDWAIT') == '1':
                 jobs = [j[:4] + ('redwait' if i % 3 else j[4],) + j[5:] for i, j in enumerate(jobs)]   # 어려운 맵에서는 3개 중 1개를 큰 차 많은 맵으로
+            if EXTREME and os.path.exists(EXTREME_SEEDS):
+                pool_x = json.load(open(EXTREME_SEEDS))['finish']
+                m = int(round(EXTREME * n_map))
+                for j, k in enumerate(np.round(np.arange(m) / EXTREME).astype(int)):
+                    jobs[k] = (pool_x[(r * m + j) % len(pool_x)], beta, sd, jobs[k][3], 'extreme', jobs[k][5])
             # [추가 2026-12-13 사용자] SPOT=<개수>: Gazebo 실패 지점 연습(fail_spots.json). 흔들기 안 하는 자리 앞쪽부터 바꾼다(시작 상태를 따로 흔듦)
             if SPOT and spots_now():
                 for i in range(SPOT):
