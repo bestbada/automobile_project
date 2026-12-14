@@ -1,6 +1,8 @@
 """미션 1 실패 지점 연습(2026-12-13 사용자): Gazebo에서 같은 자리 실패가 반복되면 그 지점 앞에서 차를 놓고 그 구간만 판단부에 반복 연습시킨다.
 
-실패 지점 목록 = ~/cle53_data/fail_spots.json  [{"layout": "A"|"B", "s": 실패한 곳(트랙 s, 차 앞 끝 m), "from": [시험 폴더...]}]
+실패 지점 목록 = ~/cle53_data/fail_spots.json  [{"layout": "A"|"B"|"hard:<씨앗>", "s": 실패한 곳(트랙 s, 차 앞 끝 m), "from": [시험 폴더...]}]
+  [추가 2026-12-14 사용자] "hard:<씨앗>" = 2D 어려운 맵(make_track(씨앗, variant='hard'))의 실패 자리. 규칙 7대로 원인을 가린 실패만 넣는다
+  더하기: python3 -m mission1.fail_spot --2d <큰 평가 결과 json> <씨앗...>  (결과 줄 = [씨앗, 결과, 실선 밟음, 최소 간격 cm, 간 거리 m])
   더하기(저장소 루트): python3 -m mission1.fail_spot <Gazebo 시험 폴더...>   (config.json의 OBST, nets.csv 마지막 위치)
   1.5m 안에 이미 있는 지점이면 새로 만들지 않고 from에만 더한다.
 시작 상태: 정답 운전사가 같은 공식 배치를 처음부터 달린 궤적에서, 실패 지점 2~4m 앞 상태 하나를 골라
@@ -25,6 +27,13 @@ def load():
     return json.load(open(SPOTS)) if os.path.exists(SPOTS) else []
 
 
+def track_of(layout):
+    if layout.startswith('hard:'):
+        from maps.trackgen import make_track
+        return make_track(int(layout[5:]), variant='hard')
+    return official_track(layout)
+
+
 def expert_traj(layout):
     """정답 운전사로 공식 배치 한 바퀴: [(차 앞 끝 s, x, y, 방향, 속도)]"""
     if layout not in _traj:
@@ -32,7 +41,7 @@ def expert_traj(layout):
         from mission1.expert import expert
         from mission1.decide import expert_stop
         env = Mission1Env()
-        env.reset(0, official_track(layout), noise=False)
+        env.reset(0, track_of(layout), noise=False)
         out, done, trunc = [], False, False
         while not (done or trunc) and env.judge.progress < env.track.length:
             st = env.vehicle.state
@@ -47,7 +56,7 @@ def start(rng, spots=None):
     """실패 지점 하나를 골라 (트랙, 시작 상태)를 돌려준다. 트랙의 출발·도착을 이 구간에 맞춘다"""
     spots = spots if spots is not None else load()
     sp = spots[rng.integers(len(spots))]
-    tr = official_track(sp['layout'])
+    tr = track_of(sp['layout'])
     L = tr.length
     ahead = lambda s: (sp['s'] - s) % L                 # 지점까지 남은 거리
     cand = [t for t in expert_traj(sp['layout']) if BEFORE[0] <= ahead(t[0]) <= BEFORE[1] and t[4] > 0.2]
@@ -84,5 +93,24 @@ def add(runs):
     print(f'실패 지점 {len(spots)}곳 → {SPOTS}')
 
 
+def add_2d(path, seeds):
+    """2D 큰 평가(eval_decide_big.py) 결과에서 고른 어려운 맵 실패를 더한다. 실패 자리 = 출발 s + 간 거리"""
+    spots, rows = load(), {r[0]: r for r in json.load(open(path))}
+    for seed in seeds:
+        r = rows[seed]
+        if r[1] == 'finish':
+            print(f'{seed}: 완주라 건너뜀'); continue
+        lay, tr = f'hard:{seed}', track_of(f'hard:{seed}')
+        s = round(float((tr.start_s + r[4]) % tr.length), 2)
+        if not any(p['layout'] == lay and abs(p['s'] - s) < 1.5 for p in spots):
+            spots.append(dict(layout=lay, s=s, **{'from': [f'{os.path.basename(path)}:{r[1]}']}))
+        print(f'{seed}: {r[1]}, s {s}m')
+    json.dump(spots, open(SPOTS, 'w'), ensure_ascii=False, indent=1)
+    print(f'실패 지점 {len(spots)}곳 → {SPOTS}')
+
+
 if __name__ == '__main__':
-    add(sys.argv[1:])
+    if sys.argv[1] == '--2d':
+        add_2d(sys.argv[2], [int(x) for x in sys.argv[3:]])
+    else:
+        add(sys.argv[1:])
