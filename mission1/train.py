@@ -36,7 +36,8 @@ from mission1.model import Model, loss_fn
 from mission1.scene import cached_track
 # ↑ 장면 표 → 트랙 지도.
 
-BATCH, WORKERS, LR = 16, 10, 5e-4
+BATCH, WORKERS, LR = int(os.environ.get('PERC_BATCH', 16)), int(os.environ.get('PERC_WORKERS', 10)), 5e-4   # PERC_WORKERS: 판단부와 같이 돌 때 줄임(2026-12-14)
+# ↑ PERC_BATCH: 배치 크기 비교 실험용(2026-12-14 사용자: 16 vs 32, 검토 주행 뒤 짧은 이어 학습에서). 기본 16 그대로
 # ↑ 한 번에 넣는 사진 수, 사진 읽는 일꾼 수, 배우는 보폭(가장 클 때).
 
 
@@ -272,7 +273,9 @@ def main():
     # ↑ 장면 번호 목록.
     # [수정 2026-12-12] 이유: 공식 트랙 장면과 어려운 맵 장면(번호가 더 큼)을 섞으면 '뒤쪽 20%'가 전부 어려운 장면이 된다
     #   → 번호순 5개마다 하나씩 떼서 두 종류가 고루 들어가게 함
-    val = set() if '--all' in sys.argv else set(seeds[4::5] or seeds[-1:])
+    # [수정 2026-12-14] 번호순 5개마다 → 장면 번호 % 5 == 4. 이유: 일부 묶음(pairA)으로 학습한 그물을 전체 묶음(pairAll)에서 이어 학습할 때
+    #   묶음마다 평가 장면이 달라져 이미 배운 장면이 평가에 섞였다. 번호 자체로 나누면 어느 묶음에서든 같은 장면이 평가(장면 번호는 묶음마다 연속)
+    val = set() if '--all' in sys.argv else set([s for s in seeds if s % 5 == 4] or seeds[-1:])
     # ↑ 검증용 장면: 5개마다 하나(20%). 장면 단위로 떼어야 같은 장면의 비슷한 사진이 양쪽에 섞이지 않는다.
     train_rows = [r for r in rows if r['scene'] not in val]
     # ↑ 학습용 사진.
@@ -348,12 +351,12 @@ def main():
             sched.step()
             # ↑ 보폭을 일정표대로 바꾼다.
             for k, v in parts.items():
-                total[k] = total.get(k, 0.0) + v.item() / len(train)
-                # ↑ 항목별 손실 평균을 모은다.
+                total[k] = total.get(k, 0.0) + v.detach() / len(train)
+                # ↑ 항목별 손실 평균을 모은다. [수정 2026-12-14] GPU에 모아 둔다(.item()은 걸음마다 GPU를 기다리게 해서 GPU가 70%만 일했다)
         print(f'  에폭 {ep}/{epochs} {time.strftime("%H:%M:%S")}', flush=True)   # [추가 2026-12-13 사용자] 진행 보기 창(~/cle53_data/progress.py)이 읽음
         if ep % 20 == 0 or ep == epochs:
             # ↑ 20에폭마다, 그리고 마지막에 아래를 실행한다.
-            print(f'[{ep}/{epochs}] 손실 ' + ' '.join(f'{k} {v:.3f}' for k, v in total.items()), flush=True)
+            print(f'[{ep}/{epochs}] 손실 ' + ' '.join(f'{k} {float(v):.3f}' for k, v in total.items()), flush=True)
             # ↑ 항목별 손실.
             m = evaluate(model, test, dev)
             print('   평가: ' + show(m), flush=True)

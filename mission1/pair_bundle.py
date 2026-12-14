@@ -1,6 +1,6 @@
 """전·후방 짝 촬영 폴더들(m1_shots_pair_*)을 학습 묶음 하나로 합친다(2026-12-14). 사진은 복사하지 않고 경로만(../폴더/img/...).
 사용: python3 mission1/pair_bundle.py <묶음 폴더> <촬영 폴더 글롭>...
-학습: 전방 train.py <묶음> ...(평가는 장면 번호순 5개마다 하나, 기본 규칙), 후방 rear_net.py train <pt> <에폭> <묶음>"""
+학습: 전방 train.py <묶음> ...(평가는 장면 번호 % 5 == 4, 기본 규칙), 후방 rear_net.py train <pt> <에폭> <묶음>"""
 import glob, json, os, sys
 out = os.path.expanduser(sys.argv[1]); os.makedirs(out, exist_ok=True)
 rows, scenes = [], {}

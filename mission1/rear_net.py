@@ -129,8 +129,8 @@ def load(globs):
                 continue                                             # 짝 촬영인데 후방 기록이 없는 줄은 건너뜀
             row = dict(path=os.path.join(d, r.get('rear', r['img'])), sc=s, pose=r['pose'], y=rear_truth(tracks[r['scene']], r['pose']))
             allr.append(dict(row, scene=r['scene']))
-    val = set(sorted({r['scene'] for r in allr})[4::5])
-    # ↑ 전방 train.py와 같은 나누기: 장면 번호순 5개마다 하나를 평가로(같은 장면이 앞뒤 모두 평가에 들어가게)
+    val = {r['scene'] for r in allr if r['scene'] % 5 == 4}
+    # ↑ 전방 train.py와 같은 나누기: 장면 번호 % 5 == 4를 평가로(같은 장면이 앞뒤 모두 평가에, 어느 묶음에서 나눠도 같은 장면, 2026-12-14)
     return [r for r in allr if r['scene'] not in val], [r for r in allr if r['scene'] in val]
 
 
@@ -173,8 +173,14 @@ def main():
     print(f'학습 {len(tr)}장, 평가 {len(va)}장, {dev}', flush=True)
     dl = DataLoader(Shots(tr, True), 32, shuffle=True, num_workers=int(os.environ.get('REAR_WORKERS', 4)), drop_last=True,
                     persistent_workers=True, worker_init_fn=lambda i: setattr(dl.dataset, 'rng', np.random.default_rng(int(time.time() * 1e3) % 2**31 + i)))
-    opt = torch.optim.AdamW(net.parameters(), 1e-3, weight_decay=1e-4)
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, 1e-3, total_steps=epochs * len(dl))
+    if os.environ.get('REAR_INIT'):                          # [추가 2026-12-14] 저장된 그물에서 이어서 학습(전방 train.py --init과 같음)
+        net.load_state_dict(torch.load(os.environ['REAR_INIT'], map_location=dev))
+        print('이어서 학습:', os.environ['REAR_INIT'], flush=True)
+    cont = float(os.environ.get('REAR_CONT', 0)) or None
+    # ↑ REAR_CONT=<보폭>: 키우는 구간 없이 그 보폭에서 시작해 줄인다(전방 --cont와 같음, 이미 배운 값이 흔들리지 않게)
+    opt = torch.optim.AdamW(net.parameters(), cont or 1e-3, weight_decay=1e-4)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, cont or 1e-3, total_steps=epochs * len(dl),
+                                                **(dict(pct_start=1e-4, div_factor=1.0) if cont else {}))
     for ep in range(1, epochs + 1):
         tot = 0.0
         for x, y in dl:
