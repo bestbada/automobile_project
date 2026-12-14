@@ -18,7 +18,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from common.config import CFG
-from common.interfaces import VehicleState, DRIVE, GREEN, PATH_X, RED, STOP, DecisionOutput
+from common.interfaces import VehicleState, DRIVE, GREEN, NONE, PATH_X, RED, STOP, DecisionOutput
 import mission1.judge as judge
 from maps.trackgen import make_track
 from mission1.env import Mission1Env
@@ -106,7 +106,15 @@ def expert_stop(env):
     nxt = env.judge.next_stop()
     if nxt and nxt[1] == GREEN and env.perception.light[0] == RED:
         return nxt[0], RED
+    if EXPERT_SEEN and nxt and nxt[1] == RED and env.perception.light[1] != RED:
+        return nxt[0], NONE       # 아직 화면에 안 보인 빨간불은 모르는 셈(보이는 순간 세게 선다)
     return nxt
+
+
+# [추가 2026-12-14 사용자] EXPERT_SEEN=1: 정답 운전사도 '보이는 신호만'으로 운전. 전에는 심판이 아는 실제 신호를 받아 멀리서 부드럽게 섰고,
+#   판단부는 '늦게 보면 바로 세게 서기'를 배운 적이 없어 커브 뒤 신호(정지선 1.05~1.35m 앞에서야 보임)에서 Gazebo 빨간불 통과 8/10.
+#   perception.light[1] = 인지가 아는 신호(보인 적 있으면 기억, 내보내기 지연 전)
+EXPERT_SEEN = os.environ.get('EXPERT_SEEN') == '1'
 
 
 # [추가 2026-12-14 사용자] PERC_LAG=1: 학습 주행에 인지 지연. 판단 그물이 지연 없는 2D로만 배워, Gazebo(실제 인지 0.09~0.42초 늦음)에서
