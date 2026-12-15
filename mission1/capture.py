@@ -404,7 +404,8 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit('중단됨'))      # timeout으로 꺼져도 아래 finally에서 Gazebo를 끈다
     # ↑ 종료 요청(SIGTERM)이 오면 정상 종료 절차(sys.exit)로 바꿔, 아래 finally가 실행되어 Gazebo가 꺼지게 한다.
     pool = ProcessPoolExecutor(int(os.environ.get('FLOOR_WORKERS', 3))) if hard else None
-    floors = {sd: pool.submit(prerender_floor, sd, out) for sd in range(seed0, seed0 + n_scene)} if hard else {}
+    floors = {sd: pool.submit(prerender_floor, sd, out) for sd in range(seed0, seed0 + n_scene)} if hard and not SPOTS else {}
+    # ↑ [고침 2026-12-15 코드 검토] 실패 장면 촬영(--spots)은 장면이 make_hard_scene(seed)와 달라 미리 그리지 않음(틀린 바닥 그림이 남거나 KeyError)
     # ↑ [추가 2026-12-13] 어려운 맵 바닥 그림(render_floor)이 장면마다 11초, 장면 준비의 절반이었다. 시드만으로 정해지므로
     #   여러 코어에서 미리 그려 둔다. rclpy.init 전에 만들어야 fork한 자식에 ROS 통신 스레드가 섞이지 않는다
     gz, tmp = start_gazebo(world, open(os.path.join(out, 'gazebo.log'), 'w'))
@@ -440,8 +441,9 @@ def main():
                 # ↑ [추가 2026-12-13] 신호등 전용 촬영인데 신호등이 모두 '없음'인 장면은 첫 정지선에 불을 켠다(아니면 아무 데나 찍힘)
             if '--people' in sys.argv and spots is None:                                       # 차선 밖 사람(관객·감독관). 어려운 장면은 바닥 그림 안에만
                 add_people(scene, scene_track(scene), np.random.default_rng([seed, 13]), (0.0, 0.0, 9.0) if hard else None)
-            if hard:                                                         # 어려운 맵 바닥 그림을 공식 바닥 위에 깐다
-                floors.pop(seed).result()                                    # 미리 그리기가 끝날 때까지 기다림(반쯤 쓴 그림을 올리지 않게)
+            if 'hard' in scene:                                              # 어려운 맵 바닥 그림을 공식 바닥 위에 깐다
+                if seed in floors:
+                    floors.pop(seed).result()                                # 미리 그리기가 끝날 때까지 기다림(반쯤 쓴 그림을 올리지 않게)
                 node.add(f'floor_{seed}', floor_sdf(scene, out))             # 그림 파일이 있으니 다시 그리지 않음
             # ↑ 장면을 만들고, 촬영용 난수 생성기를 만든다. 11은 장면용 7과 구분하려고 붙인 값으로 보이며 임의로 정한 값이다.
             node.add(f'scene_{seed}', scene_sdf(scene, f'scene_{seed}'))

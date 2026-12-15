@@ -67,11 +67,17 @@ def expert_traj(layout):
 def start(rng, spots=None):
     """실패 지점 하나를 골라 (트랙, 시작 상태)를 돌려준다. 트랙의 출발·도착을 이 구간에 맞춘다"""
     spots = spots if spots is not None else load()
-    sp = spots[rng.integers(len(spots))]
-    tr = track_of(sp['layout'])
-    L = tr.length
-    ahead = lambda s: (sp['s'] - s) % L                 # 지점까지 남은 거리
-    cand = [t for t in expert_traj(sp['layout']) if BEFORE[0] <= ahead(t[0]) <= BEFORE[1] and t[4] > 0.2]
+    # [고침 2026-12-15 코드 검토] 정답 운전사가 그 지점 2~4m 앞까지 못 가면(또는 거기서 거의 섬) 시작 후보가 비어 회차 전체가 죽음 → 다른 지점을 다시 뽑음
+    for i in rng.permutation(len(spots)):
+        sp = spots[i]
+        tr = track_of(sp['layout'])
+        L = tr.length
+        ahead = lambda s: (sp['s'] - s) % L             # 지점까지 남은 거리
+        cand = [t for t in expert_traj(sp['layout']) if BEFORE[0] <= ahead(t[0]) <= BEFORE[1] and t[4] > 0.2]
+        if cand:
+            break
+    else:
+        raise ValueError('실패 지점 목록에 정답 운전사가 앞까지 가는 지점이 없음')
     s0, x, y, yaw, v = cand[rng.integers(len(cand))]
     d = rng.uniform(-.05, .05)
     x, y = x - d * np.sin(yaw), y + d * np.cos(yaw)    # 차 왼쪽(+)으로 d만큼

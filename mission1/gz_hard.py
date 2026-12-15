@@ -32,7 +32,9 @@ def _drive(args):
     D.HARD = True
     rec = {}
 
-    class Rec(D.Mission1Env):                     # shortcut: decide.rollout 안의 환경을 바꿔치기, rollout 구조가 바뀌면 같이 볼 것
+    D._BaseEnv = getattr(D, '_BaseEnv', D.Mission1Env)   # [고침 2026-12-15 코드 검토] 원래 환경을 한 번만 잡아 둠(안 하면 같은 일꾼에서 Rec이 겹겹이 쌓여 느려지고 메모리 샘)
+
+    class Rec(D._BaseEnv):                        # shortcut: decide.rollout 안의 환경을 바꿔치기, rollout 구조가 바뀌면 같이 볼 것
         def step(self, act):
             st = self.vehicle.state
             (s,), (d,) = self.track.project(st.to_world([[0.81, 0.0]]))

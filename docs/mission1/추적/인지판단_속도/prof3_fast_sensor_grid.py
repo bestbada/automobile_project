@@ -106,7 +106,15 @@ for i in range(100):
 print('  cv2.resize INTER_AREA만', stat(t))
 
 # 판단 대기: 기록에서 (격자 받은 시각 → 다음 tick 시각)
-grid = pickle.load(open(D + 'decision_grid.pkl', 'rb')); frames = pickle.load(open(D + 'decision_grid.pkl.frames', 'rb'))
+def load_all(path):                                    # 판단 노드가 20개씩 이어 씀(2026-12-15) → 조각을 모두 읽어 이음
+    out = []
+    with open(path, 'rb') as f:
+        while True:
+            try:
+                out += pickle.load(f)
+            except EOFError:
+                return out
+grid = load_all(D + 'decision_grid.pkl'); frames = load_all(D + 'decision_grid.pkl.frames')
 tk = np.array([g[0] for g in grid]); ft = np.array([x[0] for x in frames]); age = np.array([x[2] for x in frames])
 ix = np.searchsorted(tk, ft); ok = ix < len(tk); wait = tk[ix[ok]] - ft[ok]
 print(f'== 기록(noon_A, Gazebo·시뮬 시계) 인지 격자 도착 → 다음 판단 tick 대기: 중앙 {np.median(wait)*1e3:.0f}ms 평균 {wait.mean()*1e3:.0f}ms p90 {np.percentile(wait,90)*1e3:.0f}ms')

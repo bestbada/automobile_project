@@ -13,6 +13,8 @@ def test_toggle_by_keys():
     assert g.poll()                     # 새 키가 없으면 그대로
     os.write(w, b'q')
     assert not g.poll()                 # 다시 누름: 정지
-    os.write(w, b'ab')
-    assert not g.poll()                 # 두 번 눌리면 제자리
+    os.write(w, b'\x1b[1~')
+    assert g.poll()                     # 여러 바이트 키(Home 등) 하나 = 한 번 누름: 출발
+    os.write(w, b'\x1bx')
+    assert not g.poll()                 # Alt+x(2바이트) = 한 번 누름: 정지
     g.close()

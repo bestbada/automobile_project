@@ -4,6 +4,7 @@
 기억을 더한 인지는 mission1/perception_mem 으로도 내보낸다(원인 확인용).
 사용(ROS 환경, 저장소 루트): python3 -m mission1.decision_node <판단 .pt> --ros-args -p use_sim_time:=true"""
 import os
+import array
 import pickle
 import sys
 
@@ -47,6 +48,8 @@ class DecisionNode(Node):
             self.get_logger().info('정지 상태: 출발 신호 뒤 아무 키나 누르면 출발, 다시 누르면 정지')
         self.rec, self.rec_path = [], os.environ.get('NETS_LOG')   # 원인 확인용: (시각, 기억 더한 인지, 판단, 조향, PWM)를 npy로
         self.grid_rec, self.frame_rec, self.grid_path = [], [], os.environ.get('NETS_GRID')
+        for f in ([self.grid_path, self.grid_path + '.frames'] if self.grid_path else []):
+            open(f, 'wb').close()                           # 이어 쓰기 전에 지난 시험 기록을 비움
         # ↑ [추가 2026-12-14 사용자] 원인 확인용: 판단 그물 입력 그대로(시각, 격자 5채널 칸 번호, 숫자 벡터)를 pickle로. 정답 격자와 바꿔 넣어 보기(scratchpad 분석)
 
     def bev_cb(self, m):
@@ -67,23 +70,29 @@ class DecisionNode(Node):
                 self.get_logger().info('출발' if go else '정지')
             if not go:
                 self.pub.publish(MotionCommand())           # 정지 상태: 속도·조향 0만 보냄
+                # [고침 2026-12-15 코드 검토] 추정 모델도 0 명령으로 진행(안 하면 멈추기 직전 속도가 남아 재출발 때 기억 위치·PWM이 어긋남)
+                self.ctrl.advance(0, 0)
+                if self.seen is not None:
+                    self.mem.update(self.seen, *self.ctrl.odometry(), self.get_clock().now().nanoseconds * 1e-9)
                 return
         if self.seen is None:
             return                                          # 첫 인지 전에는 명령을 안 보낸다(차는 서 있음)
         ds, dyaw = self.ctrl.odometry()
         p = self.mem.update(self.seen, ds, dyaw, self.get_clock().now().nanoseconds * 1e-9)
-        self.mem_pub.publish(Float32MultiArray(data=p.to_array().tolist()))
+        self.mem_pub.publish(Float32MultiArray(data=array.array('f', np.float32(p.to_array()).tobytes())))   # [바꿈 2026-12-15 속도] .tolist()보다 빠름
         src, v = features(dict(perception=p, last=self.last, v_cmd=float(self.last.v_target), steer=self.ctrl.est.state.steer,
                                bev=self.mem.bev_src()))
         if self.grid_path:
+            # [고침 2026-12-15 코드 검토] 2초마다 목록 전체를 다시 쓰면 시험이 길수록 판단 주기가 밀림 → 새 항목만 이어 씀(읽을 때 pickle.load를 끝까지 반복)
             self.grid_rec.append((self.get_clock().now().nanoseconds * 1e-9, src, v))
-            if len(self.grid_rec) % 20 == 0:
-                with open(self.grid_path, 'wb') as f:
+            if len(self.grid_rec) >= 20:
+                with open(self.grid_path, 'ab') as f:
                     pickle.dump(self.grid_rec, f)
-                with open(self.grid_path + '.frames', 'wb') as f:
+                with open(self.grid_path + '.frames', 'ab') as f:
                     pickle.dump(self.frame_rec, f)
+                self.grid_rec, self.frame_rec = [], []
         self.last = decide_step(self.net, src, v)
-        self.dec_pub.publish(Float32MultiArray(data=self.last.to_array().tolist()))
+        self.dec_pub.publish(Float32MultiArray(data=array.array('f', np.float32(self.last.to_array()).tobytes())))
         steer, pwm = self.ctrl(self.last)
         m = MotionCommand()
         m.steering, m.left_speed, m.right_speed = steer, pwm, pwm

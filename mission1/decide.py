@@ -469,15 +469,6 @@ def main():
                 m = int(round(EXTREME * n_map))
                 for j, k in enumerate(np.round(np.arange(m) / EXTREME).astype(int)):
                     jobs[k] = (pool_x[(r * m + j) % len(pool_x)], beta, sd, jobs[k][3], 'extreme', jobs[k][5])
-            # [추가 2026-12-13 사용자] SPOT=<개수>: Gazebo 실패 지점 연습(fail_spots.json). 흔들기 안 하는 자리 앞쪽부터 바꾼다(시작 상태를 따로 흔듦)
-            if SPOT and spots_now():
-                for i in range(SPOT):
-                    k = int(0.4 * n_map) + i
-                    jobs[k] = (jobs[k][0], beta, sd, 0, 'spot', 0.0, SPOT_REP)
-            if SPOT2D and fail_spot_2d():                     # [추가 2026-12-15 사용자] 큰 평가 실패 지점 연습(뒤쪽 다시 달리기와 겹치면 그쪽이 덮음)
-                for i in range(SPOT2D):
-                    k = int(0.4 * n_map) + SPOT + i
-                    jobs[k] = (jobs[k][0], beta, sd, 0, 'spot2d', 0.0, SPOT_REP)
             # [추가 2026-12-12 사용자 제안] 직전 회차 학습 주행에서 실패한 맵을 다시 달린다(맵 수의 1/3까지, 새 맵 자리를 대신함).
             #   평가 맵(EVAL_SEEDS)은 학습 주행에 없으니 섞이지 않는다. 회차마다 새로 실행되므로 파일로 넘긴다
             failf = os.path.join(out, 'failed_maps.json')
@@ -489,6 +480,16 @@ def main():
             for j, (s, var, near, _) in enumerate(again):
                 k = n_map - 1 - j                                     # 뒤쪽(흔들기 안 하는 자리)부터 바꾼다
                 jobs[k] = (s, beta, sd, jobs[k][3], var, near)
+            # [추가 2026-12-13 사용자] SPOT=<개수>: Gazebo 실패 지점 연습(fail_spots.json). 흔들기 안 하는 자리 앞쪽부터 바꾼다(시작 상태를 따로 흔듦)
+            # [고침 2026-12-15 코드 검토] 자리는 흔들기 자리 뒤 ~ 다시 달리기 자리 앞까지만(넘치면 IndexError·다시 달리기와 겹침) → 넘친 만큼 줄이고 로그
+            room = max(0, n_map - int(0.4 * n_map) - len(again))
+            n1 = min(SPOT, room) if SPOT and spots_now() else 0
+            n2 = min(SPOT2D, room - n1) if SPOT2D and fail_spot_2d() else 0   # [추가 2026-12-15 사용자] 큰 평가 실패 지점 연습
+            for i in range(n1 + n2):
+                k = int(0.4 * n_map) + i
+                jobs[k] = (jobs[k][0], beta, sd, 0, 'spot' if i < n1 else 'spot2d', 0.0, SPOT_REP)
+            if (SPOT and n1 < SPOT) or (SPOT2D and n2 < SPOT2D):
+                log(f'  실패 지점 연습 자리 모자람: SPOT {n1}/{SPOT}, SPOT2D {n2}/{SPOT2D} (맵 {n_map}, 다시 달리기 {len(again)})')
             res = run_maps(pool, jobs, f'회차 {r} 주행')
             count = {a[0]: a[3] for a in again}
             fails = [[j[0], j[4], j[5], count.get(j[0], 0) + 1] for j, x in zip(jobs, res) if x[3] != 'finish']

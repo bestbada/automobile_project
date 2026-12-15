@@ -18,10 +18,15 @@ class KeyGate:
             tty.setcbreak(self.fd)
 
     def poll(self):
-        """쌓인 키를 모두 읽어 누른 횟수만큼 출발/정지를 바꾸고, 지금 출발 상태인지 돌려준다"""
+        """쌓인 키를 모두 읽고, 하나라도 있었으면 출발/정지를 한 번 바꾼다. 지금 출발 상태인지 돌려준다.
+        [고침 2026-12-15 코드 검토] 바이트마다 바꾸면 여러 바이트 키(Alt+문자 2바이트, Home·Delete 'ESC [1~' 4바이트)가 짝수 번 바뀌어 정지가 안 먹음.
+        판단 주기(0.1초) 안에 두 번 누르는 일은 없다고 보고 한 번 읽기에 한 번만 바꾼다"""
+        got = False
         while select.select([self.fd], [], [], 0)[0]:
-            if not os.read(self.fd, 1):                 # 입력이 닫힘(파이프 끝): 더 읽지 않음
+            if not os.read(self.fd, 64):                # 입력이 닫힘(파이프 끝): 더 읽지 않음
                 break
+            got = True
+        if got:
             self.go = not self.go
         return self.go
 

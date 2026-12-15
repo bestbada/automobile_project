@@ -51,10 +51,14 @@ class Controller:
         steer = int(np.clip(round(-rad / self.max_steer * 7), -7, 7))
         w = self.wheel_speed(target if target > 0.02 else 0.0)
         pwm = int(round(np.interp(w, self.p['speed_table_mps'], self.p['speed_table_cmd'])))
+        self.advance(steer, pwm)
+        return steer, pwm
+
+    def advance(self, steer, pwm):
+        """실제로 보낸 명령을 추정 모델에 넣어 dt만큼 진행(odometry 갱신). 키로 멈춰 0을 보낼 때도 불러 추정 속도가 실제를 따르게 한다"""
         self.est.command(steer, pwm)
         x0, y0, a0 = self.est.pose
         for _ in range(self.n):
             self.est.step()
         x1, y1, a1 = self.est.pose
         self.moved = float(np.hypot(x1 - x0, y1 - y0)), float(a1 - a0)
-        return steer, pwm
