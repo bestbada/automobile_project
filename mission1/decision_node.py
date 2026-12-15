@@ -33,6 +33,8 @@ class DecisionNode(Node):
         self.net = load_net(sd)
         if torch.cuda.is_available():                  # [2026-12-16] 큰 그물(G)은 GPU로 판단(CPU면 p99 20ms 넘음), 작은 그물도 GPU가 같거나 빠름
             self.net.to('cuda')
+            torch.backends.cudnn.allow_tf32 = torch.backends.cuda.matmul.allow_tf32 = False
+            # ↑ [2026-12-16 사용자] 빠른 근사 곱셈(TF32) 끔: 학습 2D 주행(decide._infer)과 같은 계산(G 출력 차이 1.5e-4 → 2.4e-7), 속도는 측정상 같음(8.6 → 8.5ms)
         self.ctrl = Controller(CFG['vehicle'], CFG['controller'], base_params(False), CFG['dt'])   # env.py와 같은 기본값
         self.mem, self.last, self.seen = Memory(), DecisionOutput(), None
         self.create_subscription(Float32MultiArray, 'mission1/perception',

@@ -72,7 +72,8 @@ def drive(a):
     import mission1.fake_perception as fpm
     fpm.NEAR_OBS, fpm.REAL_ERR = 0.0, False
     # ↑ 평가 조건(decide.rollout에서 rest가 하나뿐일 때와 같음)
-    net = load(pt)
+    net = D._Remote(pt) if pt.startswith('\0') else load(pt)
+    # ↑ [추가 2026-12-16 사용자] 큰 그물 G면 주 프로세스의 GPU 묶음 추론 창구(decide.serving)에 물어봄. 기록은 CPU로 그린 격자 그대로
     env = Mission1Env()
     obs, _ = env.reset(seed, make(seed, variant))
     rec = collections.deque(maxlen=LAST); done = trunc = False
@@ -164,8 +165,10 @@ def main():
     fails = [s for s, r in sorted(big.items()) if r[1] != 'finish'][:int(opt.get('max', 60))]
     net = load(pt)
     rows = []
-    with Pool(int(opt.get('procs', 1))) as pool:
-        for seed, res, prog, rec, exp in pool.imap_unordered(drive, [(s, pt, variant) for s in fails]):
+    sd = torch.load(pt, map_location='cpu')
+    with Pool(int(opt.get('procs', 1))) as pool, D.serving(sd) as tok:
+        # ↑ Pool을 먼저 만들어(fork) 일꾼에 창구 스레드·CUDA가 안 들어가게. tok = 창구 주소(G·GPU) 또는 sd(CPU, 전과 같음)
+        for seed, res, prog, rec, exp in pool.imap_unordered(drive, [(s, pt if tok is sd else tok, variant) for s in fails]):
             same = res == big[seed][1] and abs(prog - big[seed][4]) < .2
             kind = res if res != 'finish' else big[seed][1]
             if res == 'finish' or len(rec) < 2:
