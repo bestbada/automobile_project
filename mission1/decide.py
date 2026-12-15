@@ -6,15 +6,11 @@
 --hard: 학습·평가 모두 어려운 맵(maps.trackgen.make_track(seed, hard=True): 90도 꺾임·연속 S자, 길이 약 3배). 판정 시간 제한 900초.
 판단부는 가짜 인지 출력을 받으므로 인지부 학습과 동시에 돌려도 된다(GPU 안 씀)."""
 import collections
-import contextlib
 import json
 import os
-import socket
 import sys
-import threading
 import time
 from multiprocessing import Pool
-from multiprocessing.connection import Client, Connection, wait
 
 import numpy as np
 import torch
@@ -125,87 +121,8 @@ def load_net(sd):
     return net.eval()
 
 
-# ■ [추가 2026-12-16 사용자] 2D 주행의 그물 추론을 GPU에서 묶음으로(DECIDE_INFER=gpu, 기본 cpu = 전과 똑같음).
-#   큰 그물 G는 CPU 1스레드로 걸음당 약 36ms라 주행이 2.9배 느려진다(docs/mission1/추적/판단부_구조/).
-#   구조: 주 프로세스 안의 스레드 하나(창구)가 유닉스 소켓으로 일꾼들의 걸음(칸 번호 + 숫자)을 받아, 그때 와 있는 것을
-#   한 묶음으로 GPU에서 그리고(render_dots + blur_gpu = render, tests/test_decide_gpu_blur.py) 추론해 돌려준다.
-#   따로 프로세스를 안 만드는 까닭: 주 프로세스와 같이 멈추고(STOP/CONT) 같이 끝나야 해서(메모리 지킴이는 세션째 다룸). 고아가 생길 수 없다.
-#   격자 그림(720KB/걸음) 대신 칸 번호(수 KB)를 보낸다. 일꾼에게는 그물 대신 창구 주소(문자열)를 넘긴다(G는 69MB라 맵마다 보내는 것도 아낌)
-INFER = os.environ.get('DECIDE_INFER', 'cpu')
-_SERVE = {}                                       # 창구 상태: addr(주소), net(지금 달리는 그물, 주행이 끝나면 비움)
-
-
-class _Remote:
-    """일꾼 쪽: 그물 대신 창구에 한 걸음씩 물어본다"""
-    def __init__(self, addr):
-        self.c = Client(addr, 'AF_UNIX')
-
-    def step(self, src, vec):
-        self.c.send((src, vec))
-        return self.c.recv()
-
-
-def _infer(net, asks):
-    """창구 쪽: (칸 번호, 숫자) 여러 개 → 그물 출력 (n, 12). 그물이 있는 장치에서 묶음으로"""
-    dev = next(net.parameters()).device
-    with torch.no_grad():
-        bev = blur_gpu(torch.from_numpy(np.stack([render_dots(s) for s, _ in asks])).to(dev))
-        return net(bev, torch.from_numpy(np.stack([v for _, v in asks])).to(dev)).cpu().numpy()
-
-
-def _serve_loop(sock):
-    conns = []
-    while True:
-        asks = []
-        for c in wait([sock] + conns):            # 새 일꾼이 붙었거나, 일꾼이 걸음을 보냈거나
-            if c is sock:
-                conns.append(Connection(sock.accept()[0].detach()))
-                continue
-            try:
-                asks.append((c, c.recv()))
-            except (EOFError, OSError):           # 일꾼이 맵을 끝내고 닫음
-                conns.remove(c)
-        if not asks:
-            continue
-        net = _SERVE['net']
-        try:
-            out = _infer(net, [a for _, a in asks])
-        except RuntimeError as e:
-            # GPU 메모리 부족 등(인지 학습과 GPU를 나눠 씀): 일꾼들이 답을 못 받아 영원히 기다리지 않게, 이 주행의 남은 걸음은 CPU로
-            print(f'  [경고] GPU 묶음 추론 실패 → 이 주행은 CPU로 이어감: {str(e)[:200]}', flush=True)
-            out = _infer(net.cpu(), [a for _, a in asks])
-        for (c, _), y in zip(asks, out):
-            try:
-                c.send(y)
-            except OSError:                       # 그 사이 일꾼이 죽음. 다음 바퀴에서 EOF로 정리됨
-                pass
-
-
-@contextlib.contextmanager
-def serving(sd):
-    """with serving(그물 state_dict) as tok: 일꾼에게 state_dict 대신 tok을 넘긴다(rollout·official_lag이 알아봄).
-    DECIDE_INFER=gpu이고 GPU가 있으면 tok = 창구 주소(문자열), 아니면 tok = sd 그대로(전과 같은 CPU 경로)"""
-    if INFER != 'gpu' or sd is None or not torch.cuda.is_available():
-        yield sd
-        return
-    if 'addr' not in _SERVE:
-        _SERVE['addr'] = f'\0cle53-decide-{os.getpid()}'        # \0으로 시작 = 파일 없는 주소(끝나도 지울 것이 없음)
-        sock = socket.socket(socket.AF_UNIX)
-        sock.bind(_SERVE['addr'])
-        sock.listen(64)
-        threading.Thread(target=_serve_loop, args=(sock,), daemon=True).start()   # daemon: 주 프로세스가 끝나면 같이 끝남
-    _SERVE['net'] = load_net(sd).cuda()
-    try:
-        yield _SERVE['addr']
-    finally:
-        _SERVE['net'] = None                      # 주행 뒤 학습이 GPU 메모리를 다 쓰게 비운다
-        torch.cuda.empty_cache()
-
-
 def decide_step(net, src, vec):
     """그물 하나로 한 걸음 판단(격자를 그려 넣는다)"""
-    if isinstance(net, _Remote):
-        return to_decision(net.step(src, vec))
     with torch.no_grad():
         dev = next(net.parameters()).device             # [2026-12-16] 큰 그물 G는 실차에서 GPU로(CPU면 p99 20ms 넘음)
         return to_decision(net(torch.from_numpy(render(src)[None]).to(dev), torch.tensor(vec[None]).to(dev))[0].cpu().numpy())
@@ -310,8 +227,7 @@ def rollout(args):
     rng = np.random.default_rng([seed, 5])
     net = None
     if state_dict is not None:
-        net = _Remote(state_dict) if isinstance(state_dict, str) else load_net(state_dict)
-        # ↑ 구조·입력 크기는 저장된 그물에서 읽는다. 문자열 = GPU 묶음 추론 창구 주소(serving)
+        net = load_net(state_dict)                     # 구조·입력 크기는 저장된 그물에서 읽는다
     env = Mission1Env()
     if variant in ('spot', 'spot2d'):                  # [추가 2026-12-13 사용자] Gazebo 실패 지점 앞에서 시작해 그 구간만(mission1/fail_spot.py)
         import mission1.fail_spot as fail_spot
@@ -362,15 +278,12 @@ PROGRESS = None                       # [추가 2026-12-13 사용자] 맵을 하
 
 def run_maps(pool, jobs, what):
     """pool.map(rollout, jobs)와 같은 결과(순서 같음). 맵마다 진행을 PROGRESS에 덮어씀"""
-    res, sd = [], jobs[0][2]                      # 한 번에 달리는 맵들은 그물이 같다
-    with serving(sd) as tok:
-        if tok is not sd:
-            jobs = [j[:2] + (tok,) + tuple(j[3:]) if j[2] is sd else j for j in jobs]
-        for k, x in enumerate(pool.imap(rollout, jobs), 1):
-            res.append(x)
-            if PROGRESS:
-                with open(PROGRESS, 'w') as f:
-                    f.write(f'{what} {k}/{len(jobs)} {time.strftime("%H:%M:%S")}\n')
+    res = []
+    for k, x in enumerate(pool.imap(rollout, jobs), 1):
+        res.append(x)
+        if PROGRESS:
+            with open(PROGRESS, 'w') as f:
+                f.write(f'{what} {k}/{len(jobs)} {time.strftime("%H:%M:%S")}\n')
     return res
 
 
@@ -387,7 +300,7 @@ def official_lag(args):
     from mission1.judge import clearance
     layout, seed, state_dict = args
     torch.set_num_threads(1)
-    net = _Remote(state_dict) if isinstance(state_dict, str) else load_net(state_dict)
+    net = load_net(state_dict)
     tr = official_track(layout)
     tr.stops = [StopLine(t.s, t.kind, t.zone_len, t.crosswalk_len, ('red', 'green'), 5.0) if t.kind == 'light' else t for t in tr.stops]
     env = Mission1Env(); obs, _ = env.reset(seed, tr)
@@ -402,8 +315,7 @@ def official_lag(args):
 
 
 def official_lag_eval(pool, state_dict, n=3):
-    with serving(state_dict) as tok:
-        res = list(pool.imap(official_lag, [(L, 9700 + k, tok) for L in 'AB' for k in range(n)]))
+    res = list(pool.imap(official_lag, [(L, 9700 + k, state_dict) for L in 'AB' for k in range(n)]))
     cnt = collections.Counter(x[1] for x in res)
     low = {L: [min(x[2][i] for x in res if x[0] == L) for i in range(len(res[0][2]))] for L in 'AB'}
     return cnt, low
