@@ -23,7 +23,11 @@ from std_msgs.msg import Float32MultiArray
 from mission1.capture import US
 from mission1.bev import CHANNELS, net_cells
 from mission1.labels import brighten
-from mission1.model import prep, to_output
+import array
+import mission1.model as M
+from mission1.model import prep_gpu, to_output
+M.sensor_grid = M.sensor_grid_fast   # [추가 2026-12-15 속도] 실행은 1장씩이라 넘파이 판(학습은 원래 판). docs/mission1/추적/인지판단_속도/
+fa = lambda a: array.array('f', np.ascontiguousarray(a, np.float32).tobytes())   # .tolist()보다 30배 빠른 메시지 채우기
 from mission1.view_perception import load_net
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src/camera_perception_pkg/camera_perception_pkg'))
@@ -126,8 +130,8 @@ class PerceptionNode(Node):
         us = num([struct.unpack('<f', self.last[u][-4:])[0] for u in US])
         us[us > 4.0] = 0.0                      # 학습 때와 같게: 못 잰 값(4m 초과)은 0
         f = lambda v: torch.tensor(v[None], dtype=torch.float32, device=self.dev)
-        with torch.no_grad():
-            raw = self.net(prep(brighten(to_bgr(m)) if BRIGHTEN else to_bgr(m))[None].to(self.dev), f(scan), f(us))
+        with torch.inference_mode():          # [바꿈 2026-12-15 속도] no_grad → inference_mode, 정규화 GPU(prep_gpu, 값 같음)
+            raw = self.net(prep_gpu(brighten(to_bgr(m)) if BRIGHTEN else to_bgr(m), self.dev), f(scan), f(us))
         out = to_output(raw)
         out.rear_lane[:] = self.rear
         src = net_cells(raw['bev'][0].float().sigmoid().cpu().numpy())
@@ -135,8 +139,8 @@ class PerceptionNode(Node):
         # ↑ [추가 2026-12-14 사용자] 사진 찍은 뒤 지난 초. 맨 앞 줄 [-1, 지난 초, 0]으로 보내 판단 노드 기억이 찍은 시각의 위치에 놓게 한다
         #   (절대 시각은 Float32에 안 담김). Gazebo는 이 노드도 시뮬 시계(use_sim_time)여야 맞음(run_nets.sh)
         cells = np.vstack([[[-1, age, 0]]] + [np.c_[np.full(len(src[k]), c), src[k]] for c, k in enumerate(CHANNELS)]).astype(np.float32)
-        self.bev_pub.publish(Float32MultiArray(data=cells.ravel().tolist()))   # 격자 먼저: 판단 노드가 인지 토픽을 받을 때 같은 사진의 격자가 와 있게
-        self.pub.publish(Float32MultiArray(data=out.to_array().tolist()))
+        self.bev_pub.publish(Float32MultiArray(data=fa(cells.ravel())))   # 격자 먼저: 판단 노드가 인지 토픽을 받을 때 같은 사진의 격자가 와 있게
+        self.pub.publish(Float32MultiArray(data=fa(out.to_array())))
         if SAVE_DIR and 'pose' in self.last and self.n % SAVE_EVERY == 0:
             self.keep(m, scan, us, out)
         self.n += 1

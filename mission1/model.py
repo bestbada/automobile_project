@@ -104,6 +104,52 @@ def sensor_grid(scan, us, size=CELL, shape=GRID_SHAPE):
             g[b[:, 0][ok], 2, i[ok], j[ok]] = 1.0
             # ↑ 3번 그림: 초음파가 맞은 칸을 1로 표시한다.
     return g
+
+
+# ■ 역할: [추가 2026-12-15 속도] sensor_grid의 실행용 빠른 판(사진 1장, 넘파이, 각도 cos·sin 미리 계산). 학습은 원래 판 그대로.
+#   인지 노드가 1장씩 부를 때 작은 GPU 연산 수백 번(약 35ms)이 병목 → 0.6ms. 197장 비교에서 그물 출력(bev·차선·정지선·신호) 차이 0
+#   (docs/mission1/추적/인지판단_속도/). 쓰는 곳: mission1/perception_node.py가 M.sensor_grid를 이것으로 바꿈
+_A = np.deg2rad(np.arange(-180., 180., dtype=np.float32)); _CA, _SA = np.cos(_A), np.sin(_A); _FOV = np.abs(_A) < LI['fov']
+_US = [(k, sx, sy, np.float32(np.cos(h + da)), np.float32(np.sin(h + da)))
+       for k, (sx, sy, h) in enumerate(P['ultrasonic']) for da in np.linspace(-1, 1, 5) * P['ultrasonic_cone']]
+_UK = np.array([u[0] for u in _US]); _UX, _UY, _UC, _USN = (np.float32([u[i] for u in _US]) for i in (1, 2, 3, 4))
+
+
+def sensor_grid_np(scan, us, size=CELL, shape=GRID_SHAPE):
+    """scan=(360,), us=(6,) 넘파이 → (1, 3, *shape) 넘파이"""
+    g = np.zeros((1, 3, *shape), np.float32)
+    fwd = scan * _CA
+    x, y, z = np.float32(LI['x']) + fwd * np.float32(np.cos(LI['pitch'])), scan * _SA, np.float32(LI['z']) - fwd * np.float32(np.sin(LI['pitch']))
+    i = np.floor((x - np.float32(GRID_X[0])) / np.float32(size)).astype(int)
+    j = np.floor((y - np.float32(GRID_Y[0])) / np.float32(size)).astype(int)
+    ok = (i >= 0) & (i < shape[0]) & (j >= 0) & (j < shape[1]) & (scan > LI['range'][0]) & _FOV
+    g[0, 0, i[ok], j[ok]] = 1.0
+    g[0, 1, i[ok], j[ok]] = np.clip(z[ok] * 4, -1, 2)
+    d = us[_UK]
+    i = np.floor((_UX + d * _UC - np.float32(GRID_X[0])) / np.float32(size)).astype(int)
+    j = np.floor((_UY + d * _USN - np.float32(GRID_Y[0])) / np.float32(size)).astype(int)
+    ok = (i >= 0) & (i < shape[0]) & (j >= 0) & (j < shape[1]) & (d > 0)
+    g[0, 2, i[ok], j[ok]] = 1.0
+    return g
+
+
+def sensor_grid_fast(scan, us, size=CELL, shape=GRID_SHAPE):
+    """sensor_grid와 같은 부르는 법(텐서). 1장이 아니면 원래 판으로"""
+    if len(scan) != 1:
+        return sensor_grid(scan, us, size, shape)
+    return torch.from_numpy(sensor_grid_np(scan[0].cpu().numpy(), us[0].cpu().numpy(), size, shape)).to(scan.device)
+
+
+_MS = {}
+
+
+def prep_gpu(img, dev):
+    """[추가 2026-12-15 속도] prep과 같은 값, 정규화만 GPU에서(축소는 cv2 그대로: GPU 축소는 값이 달라 차선 최대 13.8cm 차). 18 → 3.9ms. (1, 3, H, W)"""
+    if dev not in _MS:
+        _MS[dev] = (torch.tensor(MEAN, device=dev).view(1, 3, 1, 1), torch.tensor(STD, device=dev).view(1, 3, 1, 1))
+    m, s = _MS[dev]
+    x = cv2.resize(img, (IMG_W, IMG_H), interpolation=cv2.INTER_AREA)
+    return (torch.from_numpy(x).to(dev).permute(2, 0, 1)[None].flip(1).float() / 255 - m) / s
     # ↑ (장수, 3, 80, 60) 격자 그림을 돌려준다.
 
 
