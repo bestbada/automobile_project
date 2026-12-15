@@ -43,6 +43,7 @@ EXTREME_SEEDS = os.environ.get('EXTREME_SEEDS', os.path.expanduser('~/cle53_data
 # ↑ [추가 2026-12-15 사용자] 학습 때 이 비율의 걸음에서 직전 경로(숫자 13~22번) 10개를 0으로. 직전 경로 베끼기(차로 고집, 큰 평가 ② 근접 10판) 대책.
 #   달릴 때(평가·Gazebo·실차)는 지우지 않는다   # [추가 2026-12-13 사용자] 회차당 실패 지점 연습 맵 수(0이면 끔)
 spots_now = lambda: __import__('mission1.fail_spot', fromlist=['load']).load()
+EVAL_PROCS = int(os.environ.get('EVAL_PROCS', '0'))   # [추가 2026-12-15 속도] 회차 끝 평가 일꾼 수(0 = 주행과 같은 수)
 EVAL_EVERY = int(os.environ.get('EVAL_EVERY', '1'))   # [추가 2026-12-14 사용자] 회차 끝 평가를 몇 회차에 한 번 할지(1=매 회차)
 KICK = True                          # --nokick: 학습 주행에서 확 꺾기를 끈다(천천히 밀기는 그대로). 튼튼함 평가는 늘 켬
 
@@ -328,9 +329,17 @@ def train_device():
     want = os.environ.get('DECIDE_DEVICE', 'auto')
     if want != 'auto' or not torch.cuda.is_available():
         return want if want != 'auto' else 'cpu'
-    free = torch.cuda.mem_get_info()[0] / 2**20
-    gz = os.system('pgrep -x gzserver > /dev/null') == 0
-    return 'cuda' if free >= float(os.environ.get('DECIDE_GPU_MIN_MB', 1500)) and not gz else 'cpu'
+    # [바꿈 2026-12-15 속도] GPU가 잠깐 모자라면(전방 인지 학습과 겹침 등) CPU로 떨어지지 말고 DECIDE_GPU_WAIT초(기본 30분)까지 기다림.
+    #   CPU 학습은 회차당 몇 시간이라, 기다리는 편이 거의 늘 빠름
+    t_end = time.time() + float(os.environ.get('DECIDE_GPU_WAIT', 1800))
+    while True:
+        free = torch.cuda.mem_get_info()[0] / 2**20
+        gz = os.system('pgrep -x gzserver > /dev/null') == 0
+        if free >= float(os.environ.get('DECIDE_GPU_MIN_MB', 1500)) and not gz:
+            return 'cuda'
+        if time.time() > t_end:
+            return 'cpu'
+        time.sleep(30)
 
 
 def train(net, data, epochs, log, dup=None):
@@ -524,6 +533,9 @@ def main():
                 log(f'  평가 건너뜀(EVAL_EVERY={EVAL_EVERY}, 회차 번호가 {EVAL_EVERY}의 배수일 때만 평가)')
                 continue
             sc = {}
+            # [추가 2026-12-15 속도] 평가만 일꾼을 더(EVAL_PROCS, 기본 = procs). 씨앗별로 따로라 결과 같음. 평가 동안 GPU·나머지 코어가 놀던 것
+            ep = Pool(EVAL_PROCS) if EVAL_PROCS > procs else None
+            pool_main, pool = pool, ep or pool
             cnt, fails = evaluate(pool, net.state_dict())
             sc['eval'] = cnt['finish']
             log(f'  평가(처음 보는 {"어려운 " if HARD else ""}맵 {len(EVAL_SEEDS)}개, 그물 혼자): {dict(cnt)}  실패 {fails}')
@@ -539,6 +551,9 @@ def main():
             cnt, low = official_lag_eval(pool, net.state_dict())
             log(f'  공식 배치 지연 시험(인지 0.1~0.4초 늦음, A·B 각 3번, 그물 혼자): {dict(cnt)}  장애물별 가장 좁은 간격(cm) {low}')
             sc['lag'] = cnt['finish']
+            if ep:
+                ep.close(); ep.join()
+            pool = pool_main
             keep_best(out, r, net, sc, log)
 
 

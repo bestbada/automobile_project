@@ -60,8 +60,12 @@ def main():
     VARIANT = opt.get('variant', VARIANT)        # 정답 운전사 설정이 기존 맵(hard 등)에서 나빠지지 않는지 볼 때
     rows, t0 = [], time.time()
     with Pool(int(opt.get('procs', 3))) as pool:
+        need = int(opt.get('need', 100))
         for k, r in enumerate(pool.imap(one, range(s0, s1)), 1):
             rows.append(r)
+            if sum(x['result'] == 'finish' for x in rows) >= need:   # [추가 2026-12-15 속도] 완주가 다 차면 멈춤(imap은 순서대로라 고른 목록은 같음)
+                print(f'{k}/{s1 - s0} 완주 {need}개 참 → 멈춤 {time.time() - t0:.0f}초', flush=True)
+                break
             if k % 10 == 0:
                 print(f'{k}/{s1 - s0} {collections.Counter(x["result"] for x in rows)} {time.time() - t0:.0f}초', flush=True)
     ok = [r['seed'] for r in rows if r['result'] == 'finish'][:int(opt.get('need', 100))]

@@ -29,7 +29,8 @@ def cells(pts):
     pts = np.asarray(pts, np.float64).reshape(-1, 2)
     i = np.floor((pts - [BEV_X[0], BEV_Y[0]]) / BEV_CELL).astype(int)
     i = i[((i >= 0) & (i < BEV_SHAPE)).all(1)]
-    return np.unique(i, axis=0).astype(np.uint8)
+    k = np.unique(i[:, 0] * 256 + i[:, 1])            # [바꿈 2026-12-15 속도] unique(axis=0) 대신 1차원 열쇠(같은 순서·같은 결과, 2.4 → 0.6ms)
+    return np.c_[k // 256, k % 256].astype(np.uint8)
 
 
 # ■ 역할: 칸 번호 묶음(채널별) → 격자 그림 (4, 180, 200) float32, 값 0~1

@@ -48,6 +48,24 @@ def clearance(state, poly):
     return float(min(seg_dist(CAR, p), seg_dist(p, OUTLINE)))
 
 
+_R_CAR = float(np.hypot(*np.vstack([CAR, OUTLINE]).T).max())   # 차 기준점에서 가장 먼 차체 점까지(아래 한계용)
+
+
+def min_clearance(state, obstacles):
+    """[추가 2026-12-15 속도] min(clearance) 와 같은 값. 중심 거리 - 반지름으로 아래 한계를 구해, 이미 찾은 최소보다 먼 장애물은 정밀 계산을 건너뜀"""
+    lb = []
+    for o in obstacles:
+        q = np.asarray(o.poly)
+        c = q.mean(0)
+        lb.append((np.hypot(c[0] - state.x, c[1] - state.y) - _R_CAR - np.hypot(*(q - c).T).max(), o))
+    best = np.inf
+    for b, o in sorted(lb, key=lambda t: t[0]):
+        if b >= best:
+            break
+        best = min(best, clearance(state, o.poly))
+    return best
+
+
 class Judge:
     def __init__(self, track, line_width):
         self.tr = track
@@ -95,7 +113,7 @@ class Judge:
 
         if np.abs(self.tr.project(state.to_world(BODY))[1]).max() > self.limit:
             return self.finish('off_road')
-        c = min((clearance(state, o.poly) for o in self.tr.obstacles), default=np.inf)
+        c = min_clearance(state, self.tr.obstacles)
         self.min_clear = min(self.min_clear, c)
         if c < C['clearance']:
             return self.finish('collision' if c <= 0 else 'too_close', c)
