@@ -91,3 +91,21 @@ def test_official_layouts():
         assert [o.lane for o in t.obstacles] == lanes
         assert abs(t.length - 36.4) < 0.5
         check_obstacles(t)
+
+
+def test_extreme_maps():
+    """[추가 2026-12-15] 매우 어려운 맵: 닫힌 길·곡률 한계·연속 커브·신호 앞 장애물·차로가 바뀌는 장애물 간격"""
+    import numpy as np
+    from maps.trackgen import CFG, make_track, s_range
+    c = CFG['extreme']
+    for seed in range(5):
+        tr = make_track(seed, variant='extreme')
+        assert c['random']['length'][0] <= tr.length <= c['random']['length'][1]
+        assert np.hypot(*(tr.center[0] - tr.center[-1])) < 3 * tr.ds                       # 닫힌 길
+        assert np.abs(tr.curv).max() <= 1 / CFG['road']['r_min'] * 1.05
+        assert np.sum(np.abs(np.diff(np.sign(tr.curv[np.abs(tr.curv) > 0.2])))) >= 6         # 좌우 번갈아 꺾임이 여러 번
+        assert any(o.near_light for o in tr.obstacles)
+        obs = sorted(tr.obstacles, key=lambda o: o.s)
+        for a, b in zip(obs, obs[1:]):
+            free = (b.s - a.s) % tr.length + s_range(tr, b)[0] - s_range(tr, a)[1]
+            assert free >= (c['obstacle']['gap_switch'] if a.lane != b.lane else c['obstacle']['gap']) - 1e-6

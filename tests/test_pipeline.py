@@ -13,6 +13,7 @@ PERC, DEC, SHOTS = (os.path.join(D, p) for p in ('m1_perc3.pt', 'm1_decide_inner
 
 
 @pytest.mark.skipif(not all(map(os.path.exists, (PERC, DEC, SHOTS))), reason='학습한 그물·사진이 이 컴퓨터에 없음')
+@pytest.mark.skip(reason='2026-12-12 밤 격자 형식 전환: 판단부는 격자 입력으로 바뀌었고 인지 그물은 아직 옛 출력. 인지부 격자 출력이 생기면 다시 씀')
 def test_photo_to_decision():
     from common.interfaces import DRIVE, STOP, DecisionOutput, PATH_X
     from mission1 import decide

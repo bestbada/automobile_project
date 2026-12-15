@@ -69,3 +69,41 @@ def test_single_flash_ignored():
     m = Memory()
     assert not m.update(see(cell=(50, 50)), 0.0, 0.0, 0.0).occ_grid.any()
     assert not m.update(see(), 0.0, 0.0, 0.1).occ_grid.any()
+
+
+def test_bev_remembered_and_moved():
+    # [격자 형식 2026-12-13] 앞 1.5m에 본 장애물 칸과 선 칸이 1m 달린 뒤 0.5m 앞에 남고, 3초 뒤 사라진다(2D 가짜 인지와 같은 기억)
+    from mission1.bev import BEV_CELL, BEV_X, BEV_Y, cells
+    m = Memory()
+    m.update(see(), 0.0, 0.0, 0.0)
+    m.add_bev(dict(obs=cells([[1.5, 0.2]]), left=cells([[1.5, 0.5], [1.6, 0.5]])), 0.0)
+    m.update(see(), 1.0, 0.0, 1.0)
+    s = m.bev_src()
+    at = lambda ij: (ij + 0.5) * BEV_CELL + [BEV_X[0], BEV_Y[0]]
+    assert len(s['obs']) == 1 and np.abs(at(s['obs'][0]) - [0.5, 0.2]).max() < 0.03
+    assert len(s['left']) == 2 and not len(s['dash'])
+    m.update(see(), 0.0, 0.0, 3.5)
+    m.add_bev({}, 3.5)
+    assert not len(m.bev_src()['obs'])
+
+
+def test_net_cells_thins_lines():
+    # 그물이 낸 3칸 굵기 선 띠 → 가운데 1칸만, 1칸짜리 가는 선은 그대로, 장애물은 0.5 넘는 칸 그대로
+    from mission1.bev import BEV_SHAPE, CHANNELS, net_cells
+    p = np.zeros((len(CHANNELS), *BEV_SHAPE), np.float32)
+    p[0, 10, 10] = .9
+    p[1, 50:150, 99:102] = .9          # 3칸 띠
+    p[2, 50:150, 40] = .9              # 1칸 선
+    s = net_cells(p)
+    assert len(s['obs']) == 1
+    assert set(s['left'][:, 1]) == {100} and len(s['left']) >= 98
+    assert len(s['dash']) == 100
+
+
+def test_hidden_stopline_not_overwritten():
+    # [2026-12-13] 정지선이 화면 밖(보닛 아래)으로 들어간 뒤 인지가 '0.27m'를 계속 내도 기억은 달린 거리로만 줄어든다(Gazebo 빨간불 통과 원인)
+    m, d = Memory(), 1.0
+    for k in range(18):
+        o = m.update(see(d if d > 0.44 else 0.27, RED), 0.05, 0.0, k * 0.1)
+        d -= 0.05
+    assert abs(o.stopline_dist - (d + 0.05)) < 1e-6 and o.stopline_dist < 0.2

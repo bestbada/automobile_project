@@ -8,9 +8,13 @@ import json
 import os
 # ↑ 파일 경로를 이어 붙이는 데 쓴다.
 import sys
+import time
 # ↑ 실행할 때 함께 적은 값(폴더 이름 등)을 읽는다.
 
 import cv2
+cv2.setNumThreads(1)
+# ↑ [추가 2026-12-13] 본 프로세스의 OpenCV를 한 줄로. gpu_aug를 불러올 때 camera_sim_node가 cv2.resize를 한 번 돌려
+#   OpenCV 일꾼 묶음이 생기고, 그 상태로 사진 일꾼이 복제되면 일꾼의 setNumThreads가 잠금에 걸려 모두 멈췄다
 # ↑ 사진 파일을 읽는다.
 import numpy as np
 # ↑ 수학 도구.
@@ -23,14 +27,17 @@ from torch.utils.data import ConcatDataset, DataLoader, Dataset, get_worker_info
 
 from common.interfaces import CELL, GRID_SHAPE, GRID_X, GRID_Y
 from mission1.fake_perception import P as SIM
-from mission1.labels import brighten, label, obstacle_parts
+from mission1.bev import BEV_SHAPE, CHANNELS
+from mission1.gpu_aug import blank, finish
+from mission1.labels import H, W, bev_label, brighten, label, obstacle_parts
 # ↑ 사진 밝기 맞추기, 정답 계산.
-from mission1.model import Model, loss_fn, prep
+from mission1.model import Model, loss_fn
 # ↑ 그물, 손실 계산, 사진 → 그물 입력 변환.
 from mission1.scene import cached_track
 # ↑ 장면 표 → 트랙 지도.
 
-BATCH, WORKERS, LR = 16, 10, 5e-4
+BATCH, WORKERS, LR = int(os.environ.get('PERC_BATCH', 16)), int(os.environ.get('PERC_WORKERS', 10)), 5e-4   # PERC_WORKERS: 판단부와 같이 돌 때 줄임(2026-12-14)
+# ↑ PERC_BATCH: 배치 크기 비교 실험용(2026-12-14 사용자: 16 vs 32, 검토 주행 뒤 짧은 이어 학습에서). 기본 16 그대로
 # ↑ 한 번에 넣는 사진 수, 사진 읽는 일꾼 수, 배우는 보폭(가장 클 때).
 
 
@@ -64,28 +71,34 @@ class Shots(Dataset):
             # ↑ 만들어서 넣어 둔다.
         img, scan, us = cv2.imread(os.path.join(self.src, r['img'])), np.float32(r['scan']), np.float32(r['us'])
         # ↑ 사진 원본, 라이다 360개, 초음파 6개.
-        if self.aug:
-            # ↑ 변형을 켰으면 아래를 실행한다.
-            from mission1.augment import augment_image, augment_sensors
-            # ↑ 변형 함수(ROS 환경이 필요해서 쓸 때만 불러온다).
-            img = augment_image(img, sc, r['pose'], self.rng)
-            # ↑ 사진에 역광·밝기·색조·흐림·노이즈를 무작위로 입힌다.
-            scan, us = augment_sensors(scan, us, self.rng)
-            # ↑ 센서값도 조금 틀리거나 빠지게 한다.
-        else:
-            img = brighten(img)
-            # ↑ 변형을 껐으면 어두운 원본의 밝기만 맞춘다.
         lab = label(sc, r['pose'], self.tracks[r['scene']])
         # ↑ 정답. 차 위치(pose)는 정답 계산에만 쓰고 그물에는 넣지 않는다.
+        src = bev_label(sc, r['pose'], self.tracks[r['scene']])
+        # ↑ [추가 2026-12-12 밤] 격자 형식 정답(칸 번호 묶음 5채널)
         if self.aug:
-            from mission1.augment import lane_washout
-            img = lane_washout(img, lab, self.rng, .125 if 'night' in sc.get('world', '') else .25)   # 밤 월드는 해가 없어 절반(실내 조명 반사만)
+            # ↑ [바꿈 2026-12-13 사용자: GPU로 할 수 있는 것은 GPU로] 여기서는 무작위 값·작은 그림만 만들고,
+            #   화소 계산(사진 변형·반사광·그물 입력·격자 그리기)은 학습 반복에서 gpu_aug.finish가 GPU로 한다.
+            #   난수 순서는 예전(augment_image → augment_sensors → lane_washout)과 같다
+            from mission1.augment import augment_sensors
+            from mission1.gpu_aug import plan_image, plan_washout
+            plan = plan_image(img, sc, r['pose'], self.rng, lab)
+            scan, us = augment_sensors(scan, us, self.rng)
+            # ↑ 센서값도 조금 틀리거나 빠지게 한다.
+            plan = plan_washout(plan, lab, self.rng, .125 if 'night' in sc.get('world', '') else .25)   # 밤 월드는 해가 없어 절반(실내 조명 반사만)
             # ↑ 4장 중 1장꼴로 차선 위에 센 반사광. 하얗게 지워진 차선 점은 정답도 '안 보임'으로 바뀐다(2026-12-12 사용자 결정).
+        else:
+            img, plan = brighten(img), blank()
+            # ↑ 변형을 껐으면 어두운 원본의 밝기만 맞춘다.
+        hard = np.zeros((len(CHANNELS), *BEV_SHAPE), np.uint8)
+        for k, name in enumerate(CHANNELS):
+            hard[k, src[name][:, 0], src[name][:, 1]] = 1
+        # ↑ 격자 정답은 칸 그림(0/1)으로 넘기고, 부드러운 띠는 GPU가 그린다(반사광으로 지워진 칸을 뺀 뒤)
         t = torch.from_numpy
         # ↑ numpy 배열 → 텐서 변환 함수의 짧은 이름.
-        return dict(img=prep(img), scan=t(scan), us=t(us), lane_y=t(lab.lane_y), lane_vis=t(lab.lane_vis),
+        return dict(img=t(img), scan=t(scan), us=t(us), lane_y=t(lab.lane_y), lane_vis=t(lab.lane_vis),
                     stop_exists=torch.tensor(float(lab.stopline_exists)), stop_dist=torch.tensor(float(lab.stopline_dist)),
-                    light=torch.tensor(int(lab.light_state)), grid=t(lab.occ_grid), conf=t(lab.conf),
+                    light=torch.tensor(int(lab.light_state)), grid=t(lab.occ_grid), conf=t(lab.conf), bev=t(hard),
+                    **{k: t(v) for k, v in plan.items()},
                     **dict(zip(('grid_front', 'us_true'), map(t, obstacle_parts(sc, r['pose'], self.tracks[r['scene']])))))
         # ↑ 채점 전용 정답 2개(학습 손실에는 안 씀): 라이다·카메라가 보는 격자 칸, 초음파 6개별 가장 가까운 장애물 거리
         # ↑ 그물 입력 3가지 + 정답 7가지를 이름표와 함께 돌려준다. conf는 '채점 여부'다.
@@ -107,7 +120,8 @@ class Real(Dataset):
         r, z = self.rows[k], {key: torch.zeros_like(v) for key, v in self.like.items() if key != 'img'}
         img = cv2.imread(r['img'])
         img = img[:img.shape[1] * 9 // 16]                   # 4:3 → 16:9. 위쪽을 남긴다(신호등이 화면 위쪽에 있음)
-        z.update(img=prep(brighten(img)), light=torch.tensor(int(r['light'])), conf=torch.tensor([0., 0., 1., 0.]))
+        z.update(img=torch.from_numpy(cv2.resize(brighten(img), (W, H))), light=torch.tensor(int(r['light'])), conf=torch.tensor([0., 0., 1., 0.]))
+        # ↑ [바꿈 2026-12-13] 그물 입력은 GPU(gpu_aug.finish)가 만들므로 시뮬 사진과 같은 1024×576 원본으로 맞춰 넘긴다
         return z
 
 
@@ -124,7 +138,8 @@ def seed_worker(_):
 
 # ■ 역할: 사진 묶음을 일꾼 10명으로 읽어 오는 장치를 만든다.
 def loader(ds, shuffle):
-    return DataLoader(ds, BATCH, shuffle=shuffle, num_workers=WORKERS, worker_init_fn=seed_worker, persistent_workers=True)
+    return DataLoader(ds, BATCH, shuffle=shuffle, num_workers=WORKERS, worker_init_fn=seed_worker, persistent_workers=shuffle)
+    # ↑ [수정 2026-12-13] 평가용(shuffle=False)은 평가 때만 일꾼을 띄운다. 계속 살려 두면 일꾼 10개가 약 2GB를 쥐고 있었다(사용자 승인)
     # ↑ shuffle=True면 매 에폭 순서를 섞는다. 일꾼은 에폭마다 새로 뜬다.
 
 
@@ -156,10 +171,13 @@ def evaluate(model, batches, dev):
     s = dict.fromkeys(('in3', 'se', 'n', 'vis', 'vis_n', 'ex', 'ex_n', 'd', 'd_n', 'li', 'li_n', 'hit', 'g', 'good', 'p', 'fh', 'fg', 'us', 'us_n'), 0.0)
     # ↑ 합계를 모을 칸들.
     near = lambda a: F.max_pool2d(a[:, None], 3, 1, 1)[:, 0]
+    bs = torch.zeros(4, len(CHANNELS))
+    # ↑ [추가 2026-12-12 밤] 격자 형식 채널별 (재현 맞은 칸, 정답 칸, 정밀 맞은 칸, 예측 칸). ±1칸(2.5cm) 어긋남은 맞음 = 약 3cm 기준
     # ↑ 격자에서 표시된 칸을 주변 한 칸씩 넓히는 함수(±1칸 어긋남은 맞은 것으로 치려고).
     for b in batches:
         # ↑ 묶음을 하나씩.
-        b = {k: v.to(dev) for k, v in b.items()}
+        b = finish({k: v.to(dev, non_blocking=True) for k, v in b.items()})
+        # ↑ [바꿈 2026-12-13] 사진 변형·그물 입력·격자 그림은 GPU에서(gpu_aug.finish)
         # ↑ 계산 장치로 옮긴다.
         with torch.autocast(dev, enabled=dev == 'cuda'):
             # ↑ GPU에서는 반정밀도 숫자를 섞어 빠르게 계산한다(AMP).
@@ -204,6 +222,13 @@ def evaluate(model, batches, dev):
         s['fh'] += float((f * near(p)).sum())
         s['fg'] += float(f.sum())
         # ↑ 라이다·카메라가 보는 칸만 따로 센 재현(위치를 알 수 있는 칸).
+        cm = c[:, [3, 0, 0, 0, 1], None, None]
+        pb, gb = (o['bev'] > 0).float() * cm, (b['bev'] > .5).float() * cm
+        # ↑ 정답도 예측도 50% 넘는 칸(±1칸 허용).
+        #   [수정 2026-12-13 사용자] 전에는 정답을 띠 가운데(값 1, 한 칸)만 봐서, 정답 띠(약 3칸)를 그대로 칠해도 정밀도가 20~40%로 나왔다.
+        #   e20 그물을 이 기준으로 다시 재면 선 채널 정밀 95~98%. 장애물 채널은 정답이 0/1이라 그대로
+        nb = lambda a: F.max_pool2d(a, 3, 1, 1)
+        bs += torch.stack([(gb * nb(pb)).sum((0, 2, 3)), gb.sum((0, 2, 3)), (pb * nb(gb)).sum((0, 2, 3)), pb.sum((0, 2, 3))]).cpu()
         mk, rk = US_MASK.to(dev), US_R.to(dev)
         rr = torch.where((p[:, None] > 0) & mk[None], rk[None], torch.full_like(rk[None], 99.)).amin((2, 3))
         pd = torch.where(rr < 99., rr, torch.zeros_like(rr))
@@ -218,7 +243,9 @@ def evaluate(model, batches, dev):
     return {'차선RMSE(cm)': 100 * div('se', 'n')**.5, '차선3cm(%)': 100 * div('in3', 'n'), '차선vis(%)': 100 * div('vis', 'vis_n'), '정지선있음(%)': 100 * div('ex', 'ex_n'),
             '정지선거리오차(cm)': 100 * div('d', 'd_n'), '신호(%)': 100 * div('li', 'li_n'),
             '격자재현(%)': 100 * div('hit', 'g'), '격자정밀(%)': 100 * div('good', 'p'),
-            '격자재현앞(%)': 100 * div('fh', 'fg'), '초음파거리(%)': 100 * div('us', 'us_n')}
+            '격자재현앞(%)': 100 * div('fh', 'fg'), '초음파거리(%)': 100 * div('us', 'us_n'),
+            **{f'{n}재현(%)': float(100 * bs[0, k] / bs[1, k].clamp(min=1)) for k, n in enumerate(CHANNELS)},
+            **{f'{n}정밀(%)': float(100 * bs[2, k] / bs[3, k].clamp(min=1)) for k, n in enumerate(CHANNELS)}}
     # ↑ 항목별 지표. 재현=정답 칸을 얼마나 찾았나, 정밀=예측한 칸이 얼마나 맞았나.
 
 
@@ -246,13 +273,20 @@ def main():
     # ↑ 장면 번호 목록.
     # [수정 2026-12-12] 이유: 공식 트랙 장면과 어려운 맵 장면(번호가 더 큼)을 섞으면 '뒤쪽 20%'가 전부 어려운 장면이 된다
     #   → 번호순 5개마다 하나씩 떼서 두 종류가 고루 들어가게 함
-    val = set() if '--all' in sys.argv else set(seeds[4::5] or seeds[-1:])
+    # [수정 2026-12-14] 번호순 5개마다 → 장면 번호 % 5 == 4. 이유: 일부 묶음(pairA)으로 학습한 그물을 전체 묶음(pairAll)에서 이어 학습할 때
+    #   묶음마다 평가 장면이 달라져 이미 배운 장면이 평가에 섞였다. 번호 자체로 나누면 어느 묶음에서든 같은 장면이 평가(장면 번호는 묶음마다 연속)
+    val = set() if '--all' in sys.argv else set([s for s in seeds if s % 5 == 4] or seeds[-1:])
     # ↑ 검증용 장면: 5개마다 하나(20%). 장면 단위로 떼어야 같은 장면의 비슷한 사진이 양쪽에 섞이지 않는다.
     train_rows = [r for r in rows if r['scene'] not in val]
     # ↑ 학습용 사진.
     test_rows = [r for r in rows if r['scene'] in val] or train_rows
     # ↑ 평가용 사진: 검증용. --all이면 학습 사진 그대로.
-    print(f'학습 {len(train_rows)}장, 평가 {len(test_rows)}장({"학습과 같은 사진" if not val else "검증 장면 " + str(sorted(val))})')
+    # [추가 2026-12-13] --val=<파일>: 평가 사진 목록을 따로(경로는 src 기준). 이때 samples.jsonl은 전부 학습. 어려운 사진 위주 묶음(m1_shots_hard1)을 평소 검증과 같은 사진으로 비교하려고
+    vf = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--val=')), None)
+    if vf:
+        val, train_rows, test_rows = {'따로'}, rows, [json.loads(l) for l in open(os.path.join(src, vf))]
+    where = '학습과 같은 사진' if not val else (f'목록 {vf}' if vf else f'검증 장면 {sorted(val)}')
+    print(f'학습 {len(train_rows)}장, 평가 {len(test_rows)}장({where})')
     # ↑ 장수를 알린다.
     dev = 'cuda' if torch.cuda.is_available() else 'cpu'
     # ↑ GPU가 있으면 GPU로.
@@ -278,10 +312,14 @@ def main():
     # ↑ 학습용: 변형을 입히고(--clean이면 끔) 순서를 섞는다.
     test = loader(Shots(src, test_rows, False), False)
     # ↑ 평가용: 변형 없이 밝기만 맞춘 사진.
-    opt = torch.optim.AdamW(model.parameters(), LR, weight_decay=1e-4)
+    cont = float(opt_val('cont')) if opt_val('cont') else None
+    # ↑ [추가 2026-12-13 사용자: 학습 중인 그물에 새 사진을 더해 이어 학습] --cont=<보폭>: 키우는 구간 없이 그 보폭에서 시작해 줄인다
+    #   (처음부터 키우면 이미 배운 값이 흔들림)
+    opt = torch.optim.AdamW(model.parameters(), cont or LR, weight_decay=1e-4)
     # ↑ 그물의 값을 조금씩 고치는 도구.
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, LR, total_steps=epochs * len(train), pct_start=0.1)
-    # ↑ 보폭을 처음 10% 동안 키웠다가 끝까지 천천히 줄인다.
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, cont or LR, total_steps=epochs * len(train),
+                                                **(dict(pct_start=1e-4, div_factor=1.0) if cont else dict(pct_start=0.1)))
+    # ↑ 보폭을 처음 10% 동안 키웠다가 끝까지 천천히 줄인다. --cont면 바로 줄이기 시작
     scaler = torch.amp.GradScaler(dev, enabled=dev == 'cuda')
     # ↑ 반정밀도 계산(AMP)에서 숫자가 너무 작아지지 않게 돕는 도구.
     for ep in range(1, epochs + 1):
@@ -292,7 +330,9 @@ def main():
         # ↑ 항목별 손실 합계.
         for b in train:
             # ↑ 사진 묶음을 하나씩.
-            b = {k: v.to(dev) for k, v in b.items()}
+            with torch.no_grad():
+                b = finish({k: v.to(dev, non_blocking=True) for k, v in b.items()})
+            # ↑ [바꿈 2026-12-13] 사진 변형·그물 입력·격자 그림은 GPU에서(gpu_aug.finish)
             # ↑ 계산 장치로 옮긴다.
             with torch.autocast(dev, enabled=dev == 'cuda'):
                 # ↑ AMP.
@@ -311,11 +351,12 @@ def main():
             sched.step()
             # ↑ 보폭을 일정표대로 바꾼다.
             for k, v in parts.items():
-                total[k] = total.get(k, 0.0) + v.item() / len(train)
-                # ↑ 항목별 손실 평균을 모은다.
+                total[k] = total.get(k, 0.0) + v.detach() / len(train)
+                # ↑ 항목별 손실 평균을 모은다. [수정 2026-12-14] GPU에 모아 둔다(.item()은 걸음마다 GPU를 기다리게 해서 GPU가 70%만 일했다)
+        print(f'  에폭 {ep}/{epochs} {time.strftime("%H:%M:%S")}', flush=True)   # [추가 2026-12-13 사용자] 진행 보기 창(~/cle53_data/progress.py)이 읽음
         if ep % 20 == 0 or ep == epochs:
             # ↑ 20에폭마다, 그리고 마지막에 아래를 실행한다.
-            print(f'[{ep}/{epochs}] 손실 ' + ' '.join(f'{k} {v:.3f}' for k, v in total.items()), flush=True)
+            print(f'[{ep}/{epochs}] 손실 ' + ' '.join(f'{k} {float(v):.3f}' for k, v in total.items()), flush=True)
             # ↑ 항목별 손실.
             m = evaluate(model, test, dev)
             print('   평가: ' + show(m), flush=True)

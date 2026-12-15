@@ -14,13 +14,13 @@ def body_outline(step=0.1):
 
 
 BODY = body_outline()
-MIRROR = np.array([[SPEC['mirror']['x'] + dx, sy * SPEC['mirror']['y']] for dx in (-0.015, 0.015) for sy in (1, -1)])
 # 차 테두리(왼쪽 앞 → 왼쪽 뒤 → 오른쪽 뒤 → 아크릴판 → 오른쪽 앞)
 _h, _p = SPEC['width'] / 2, SPEC['panel']
 OUTLINE = np.array([[SPEC['front'], _h], [SPEC['rear'], _h], [SPEC['rear'], -_h], [_p['x'][0], -_h], [_p['x'][0], -_p['y']],
                     [_p['x'][1], -_p['y']], [_p['x'][1], -_h], [SPEC['front'], -_h]])
 PANEL = np.array([[x, -_p['y']] for x in np.linspace(*_p['x'], 5)])
-CAR = np.vstack([BODY, MIRROR, PANEL])
+CAR = np.vstack([BODY, PANEL])
+# ↑ [바꿈 2026-12-13 사용자: 실차에 사이드미러 없음] 미러 점을 뺐다
 
 
 def seg_dist(pts, poly):
@@ -41,7 +41,7 @@ def inside(pts, poly):
 
 
 def clearance(state, poly):
-    """차체·사이드미러·아크릴판과 장애물 사이 거리(겹치면 0)"""
+    """차체·아크릴판과 장애물 사이 거리(겹치면 0)"""
     p = state.to_body(poly)
     if inside(p, OUTLINE) or inside(CAR, p):
         return 0.0

@@ -55,7 +55,7 @@ def lamp_bloom(img, scene, pose, rng):
             # ↑ 신호등이 없거나 등이 우리 쪽을 보지 않으면 아래를 실행한다.
             continue
             # ↑ 건너뛴다.
-        y = lamp_y(t['state'], t['flip'])
+        y = lamp_y(t['state'], t)
         # ↑ 켜진 불이 신호등 가운데에서 좌우로 얼마나 떨어졌는지(m).
         xy = st.to_body([[t['x'] - y * np.sin(t['yaw']), t['y'] + y * np.cos(t['yaw'])]])[0]
         # ↑ 불의 위치를 차 기준(앞으로 몇 m, 왼쪽으로 몇 m)으로 바꾼다.
@@ -63,24 +63,35 @@ def lamp_bloom(img, scene, pose, rng):
         # ↑ 그 불이 사진의 어느 점에 찍히는지 구한다.
         if ok[0]:
             # ↑ 사진 안에 들어오면 아래를 실행한다.
-            spots.append((float(np.hypot(*xy)), uv[0], t['state']))
-            # ↑ (거리, 사진 속 위치, 색)을 후보에 넣는다.
+            rpx = abs(float(pixel(np.r_[xy, t['z'] + .052 * t.get('size', 1.0)][None])[0][0, 1]) - float(uv[0, 1]))
+            # ↑ 등 반지름이 사진에서 몇 픽셀인지(등 윗가장자리를 찍어 본 높이 차이).
+            spots.append((float(np.hypot(*xy)), uv[0], t['state'], rpx))
+            # ↑ (거리, 사진 속 위치, 색, 등 반지름 픽셀)을 후보에 넣는다.
     if not spots:
         # ↑ 후보가 하나도 없으면 아래를 실행한다.
         return
         # ↑ 끝낸다.
-    dist, (u, v), state = min(spots, key=lambda a: a[0])
+    dist, (u, v), state, rpx = min(spots, key=lambda a: a[0])
     # ↑ 가장 가까운 불을 고른다.
     yy, xx = np.mgrid[0:H, 0:W]
     # ↑ 사진의 모든 점에 대해 세로 번호(yy)와 가로 번호(xx) 표를 만든다.
     r = rng.uniform(60, 250) / max(dist, 1.0)
     # ↑ 번지는 크기(픽셀). 매번 다르고, 멀리 있는 불일수록 작다.
-    glow = rng.uniform(0, 250) * np.exp(-np.sqrt((xx - u)**2 + (yy - v)**2) / r) + rng.uniform(0, 60) / max(dist, 1.5)**2
+    glow = rng.uniform(0, 250) * np.exp(-np.sqrt((xx - u)**2 + (yy - v)**2) / r) + rng.uniform(0, 60) / max(dist, 1.5)
+    # [수정 2026-12-13 사용자: 적정 수준으로] 화면 물듦을 거리 제곱 → 거리에 반비례로. 주최측 사진 바닥의 G-R이 신호 없음 대비
+    #   빨강 약 -22, 초록 약 +24인데 예전 식은 1.5m에서 평균 약 -12, 3m에서 거의 0이었다. 지금 1.5m 약 -18, 3m 약 -9
     # ↑ 불 가운데가 가장 밝고 멀어질수록 어두워지는 빛 + 화면 전체를 살짝 물들이는 빛.
     # [수정 2026-12-10] 이유: 불이 멀어도 화면 전체가 똑같이 물들어, AI가 불을 안 보고 화면 색만 외울 위험이 있었다
     #   → 불이 멀수록 물드는 정도가 급격히 약해지게 바꿈
     img += glow[..., None] * np.array(LAMP[state][::-1])
     # ↑ 그 빛에 신호등 색을 곱해 사진에 더한다([::-1]은 사진의 색 순서인 파·초·빨에 맞춰 뒤집기).
+    if rng.random() < .5:
+        # ↑ [추가 2026-12-13 사용자] 절반은 켜진 등 가운데가 하얗게 날아간다(주최측 사진: 하얀 가운데 + 색 테두리·번짐).
+        #   Gazebo 옛 신호등의 하얗게 날아간 초록을 빨강으로 읽었다(docs/mission1/추적/인지_신호_gazebo)
+        rc, cs = max(rpx, 1.0) * rng.uniform(.7, 1.1), rng.uniform(120, 255)
+        # ↑ 하얀 가운데 반지름(등 반지름의 0.7~1.1배, 픽셀)과 세기.
+        img += (cs * np.exp(-(np.sqrt((xx - u)**2 + (yy - v)**2) / rc)**4))[..., None]
+        # ↑ 가장자리가 빠르게 떨어지는 하얀 원을 세 색 모두에 더한다(나중에 255에서 잘려 하얗게 날아감).
 
 
 # ■ 역할: 주최측 대회장 사진에서 본 모습을 흉내 낸다(2026-12-12 사용자 결정).
@@ -187,7 +198,7 @@ def augment_image(raw, scene, pose, rng):
 # ■ 역할: 차선 위에 센 반사광(하얗게 날아감)을 얹고, 하얗게 지워진 차선 점은 '안 보임'으로 정답을 바꾼다.
 #   [추가 2026-12-12 사용자] 통유리 대회장에서 햇빛이 차선을 하얗게 덮을 수 있다. 지워진 곳의 정답은 '차선 안 보임'(사용자 결정).
 #   판정: 점 둘레 9×9 화소의 70% 넘게 세 색 모두 245 이상이면 지워진 것으로 본다. lab(정답)을 그 자리에서 고친다.
-def lane_washout(img, lab, rng, p=.25):
+def lane_washout(img, lab, rng, p=.25, src=None):
     if rng.random() > p or not lab.lane_vis.any():
         return img
     k = rng.choice(np.flatnonzero(lab.lane_vis.ravel()))
@@ -210,6 +221,16 @@ def lane_washout(img, lab, rng, p=.25):
         u, v = int(round(uv[i][0])), int(round(uv[i][1]))
         if 0 <= v < frac.shape[0] and 0 <= u < frac.shape[1] and frac[v, u] > .7:
             lab.lane_vis.flat[i], lab.lane_y.flat[i] = 0, 0.0
+    if src is not None:
+        # ↑ [추가 2026-12-12 밤] 격자 형식 정답(칸 번호 묶음)도 하얗게 지워진 선·정지선 칸을 뺀다
+        from mission1.bev import BEV_X, BEV_Y, BEV_CELL
+        for name in ('left', 'dash', 'right', 'stop'):
+            ij = src[name]
+            if not len(ij):
+                continue
+            uv, ok = pixel(np.c_[BEV_X[0] + (ij[:, 0] + .5) * BEV_CELL, BEV_Y[0] + (ij[:, 1] + .5) * BEV_CELL, np.zeros(len(ij))])
+            u, v = np.clip(uv[:, 0].round().astype(int), 0, frac.shape[1] - 1), np.clip(uv[:, 1].round().astype(int), 0, frac.shape[0] - 1)
+            src[name] = ij[~(ok & (frac[v, u] > .7))]
     return out
 
 

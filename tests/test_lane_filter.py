@@ -57,3 +57,34 @@ def test_swapped_line_not_trusted():
     put(p, 2.5, -0.2)                                    # 내 차로 장애물. 뒤바뀐 선을 믿으면 '오른쪽 실선(+0.43) 밖'이 되어 지워진다
     g, n = f(p)
     assert n == 0 and kept(g, 2.5, -0.2)                 # 기억과 86cm 어긋남 → 이번엔 거르지 않음
+
+
+def test_outlier_point_dropped_but_sharp_curve_kept():
+    from mission1.lane_filter import drop_outliers
+    y = 0.4 + 0.0 * LANE_X
+    y[4] += 0.4                                          # 반사광 등으로 한 점이 40cm 튐
+    assert list(np.flatnonzero(~drop_outliers(y, np.ones(10, bool)))) == [4]
+    r = 0.8                                              # 아주 급한 커브(반지름 0.8m) 위의 진짜 점 3개(0.3m 간격, 급커브에서는 이 정도만 보임)
+    yy, vis = np.zeros(10), np.zeros(10, bool)
+    yy[:3], vis[:3] = r - np.sqrt(r * r - (LANE_X[:3] - 1.2) ** 2), True
+    assert drop_outliers(yy, vis)[:3].all()
+
+
+def test_curve_beside_car():
+    # 왼쪽으로 도는 가장 급한 커브(도로 중앙선 반지름 2.2m = 트랙 최소), 차는 오른쪽 차로 가운데에서 도로와 나란히.
+    # 원 중심은 차 기준 (0, R). 선은 그 원 위에 있는 구간(앞 1.9m까지)만 보인다
+    R = 2.2 + PITCH / 2
+    p = PerceptionOutput()
+    for k, d in enumerate((1.5, 0.5, -0.5)):             # 왼쪽 실선, 점선, 오른쪽 실선(내 차로 중심에서 d × 0.86m 왼쪽)
+        r = R - d * PITCH
+        ok = LANE_X < min(1.9, r - 0.2)
+        p.lane_y[k] = np.where(ok, R - np.sqrt(np.clip(r * r - LANE_X ** 2, 0, None)), 0.0)
+        p.lane_vis[k] = ok
+    rho = np.hypot(0.75, R)
+    p.rear_lane[:] = 1.0, -(rho - R), np.arctan(0.75 / np.sqrt(R * R - 0.5625))
+    # ↑ 차 뒤 0.75m 지점: 차로 중심보다 바깥(오른쪽)으로 조금, 도로는 그 지점에서 차보다 오른쪽으로 틀어져 보임
+    right = R - (R + 0.5 * PITCH)                        # 차 바로 옆(x=0)의 오른쪽 실선 자리
+    put(p, 0.0, right - 0.35)                            # 실선 35cm 밖, 차 옆을 따라오는 사람 → 지움
+    put(p, 0.0, right + 0.2)                             # 차로 안 → 남김
+    g, n = LaneFilter()(p)
+    assert not kept(g, 0.0, right - 0.35) and kept(g, 0.0, right + 0.2)

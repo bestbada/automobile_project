@@ -198,11 +198,14 @@ def check_obstacles(tr):
     for i, (o, (lo, hi)) in enumerate(zip(obs, rng_s)):
         nx = (i + 1) % len(obs)
         # 나머지 연산은 중심 거리에만: 겹치면 빈 거리가 음수여야 한다
-        if len(obs) > 1 and (obs[nx].s - o.s) % length + rng_s[nx][0] - hi < c['gap']:
+        need = c.get('gap_switch', c['gap']) if obs[nx].lane != o.lane else c['gap']   # 매우 어려운 맵: 차로가 바뀌는 연속 장애물은 더 띄움
+        if len(obs) > 1 and (obs[nx].s - o.s) % length + rng_s[nx][0] - hi < need:
             raise Reject
         # 금지 구간 [a, b]와 장애물 [lo, hi]가 겹치는지
         zones = [(t.s - t.zone_len - c['keep_out'], t.s + t.crosswalk_len + c['keep_out']) for t in tr.stops]
         zones.append((tr.start_s - 1.5, tr.start_s + c['start_clear']))
+        if o.near_light:                                    # 매우 어려운 맵: 신호 앞 장애물은 출발점만 본다
+            zones = zones[-1:]
         if any((o.s + hi - a) % length < b - a + hi - lo for a, b in zones):
             raise Reject
         d = tr.project(o.poly)[1]
@@ -217,6 +220,9 @@ def check_obstacles(tr):
 def random_obstacles(rng, tr):
     c = CFG['obstacle']
     n = rng.integers(c['count'][0], c['count'][1] + 1)
+    if c.get('before_light'):                               # 매우 어려운 맵만(설정에 있을 때만 난수를 씀)
+        light_block_obstacles(rng, tr)
+        n += len(tr.obstacles)
     while len(tr.obstacles) < n:
         for _ in range(60):
             yaw = np.radians(c['yaw_deg'])
@@ -237,6 +243,95 @@ def random_obstacles(rng, tr):
         else:
             raise Reject
     tr.obstacles.sort(key=lambda o: (o.s - tr.start_s) % tr.length)
+
+
+def light_block_obstacles(rng, tr):
+    """[추가 2026-12-15 사용자] 매우 어려운 맵: 신호등 정지선(정차구역 시작) 바로 앞 차로에 장애물 → 차로를 바꾸자마자 정지.
+    before_light: {ratio: 신호등마다 놓을 확률, dist: [정차구역 시작 ~ 장애물 뒤끝 빈 거리]}"""
+    c = CFG['obstacle']['before_light']
+    for t in [x for x in tr.stops if x.kind == 'light']:
+        if rng.random() >= c['ratio']:
+            continue
+        for _ in range(30):
+            kind, shape = car_shape(rng)
+            ln = shape[:, 0].max() - shape[:, 0].min()
+            s = t.s - t.zone_len - rng.uniform(*c['dist']) - ln / 2
+            o = place(tr, s, rng.integers(2), shape, rng.uniform(-1, 1) * CFG['obstacle']['lateral'],
+                      np.radians(rng.uniform(-1, 1) * CFG['obstacle']['yaw_deg']), kind)
+            o.near_light = True
+            tr.obstacles.append(o)
+            try:
+                check_obstacles(tr)
+                break
+            except Reject:
+                tr.obstacles.pop()
+
+
+def chicane_center(rng):
+    """[추가 2026-12-15 사용자] 매우 어려운 맵: 크기는 작게, 운전이 어렵게.
+    좌우 번갈아 꺾이는 커브 4~5개 묶음(짧은 직선으로 이음) + 차선이 출렁이는 직선 + 신호용 곧은 직선을 이어 붙인 닫힌 길.
+    한 바퀴 꺾임 합이 360도가 되게 왼쪽 큰 커브를 더하고, 직선 길이를 조금씩 바꿔 끝점을 출발점에 맞춘다(lsq_linear)."""
+    from scipy.optimize import lsq_linear
+    c = CFG['random']['chicane']
+    segs = []                                               # ('S', 길이, 출렁임 여부) | ('A', 꺾임(rad, +왼쪽), 반지름)
+    for _ in range(int(rng.integers(c['blocks'][0], c['blocks'][1] + 1))):
+        k, sg = int(rng.integers(c['curves'][0], c['curves'][1] + 1)), rng.choice([-1, 1])
+        for i in range(k):
+            segs.append(('A', sg * np.radians(rng.uniform(*c['angle'])), rng.uniform(*c['radius'])))
+            segs.append(('S', rng.uniform(*c['short']), False))
+            sg = -sg
+        segs[-1] = ('S', rng.uniform(*c['straight']), bool(rng.random() < c['wobble_ratio']))
+    turn = sum(x[1] for x in segs if x[0] == 'A')
+    rest = 2 * np.pi - turn                                 # 남은 꺾임은 왼쪽 큰 커브로 나눠 넣음
+    m = int(np.ceil(rest / np.radians(c['close_max']))) if rest > 0 else 0
+    if rest < np.radians(c['close_min']) * max(m, 1):
+        raise Reject
+    slots = rng.choice(np.flatnonzero([x[0] == 'S' and x[1] >= c['straight'][0] for x in segs]), m, replace=True)
+    for j in sorted(slots, reverse=True):
+        segs[j + 1:j + 1] = [('A', rest / m, rng.uniform(*c['close_r'])), ('S', rng.uniform(*c['straight']), False)]
+    # 직선 방향과 원호의 이동을 모아 끝점 오차를 직선 길이로 메운다
+    h, arc, U, idx = 0.0, np.zeros(2), [], []
+    for i, x in enumerate(segs):
+        if x[0] == 'S':
+            U.append([np.cos(h), np.sin(h)]); idx.append(i)
+        else:
+            a, r = x[1], x[2]
+            arc += r * np.array([np.sin(h + a) - np.sin(h), -np.cos(h + a) + np.cos(h)]) * np.sign(a)
+            h += a
+    U = np.array(U).T
+    L0 = np.array([segs[i][1] for i in idx])
+    lo = np.array([c['short'][0] if segs[i][1] < c['straight'][0] else c['straight'][0] for i in idx])
+    w = 100.0
+    res = lsq_linear(np.vstack([w * U, np.eye(len(L0))]), np.r_[-w * arc, L0], bounds=(lo, lo + 15.0))
+    L = res.x
+    if np.abs(U @ L + arc).max() > 1e-3:
+        raise Reject
+    for i, l in zip(idx, L):
+        segs[i] = ('S', float(l), segs[i][2])
+    # 점 찍기
+    ds, p, h, pts = CFG['road']['ds'], np.zeros(2), 0.0, []
+    for x in segs:
+        if x[0] == 'S':
+            l, wob = x[1], x[2]
+            t = np.arange(0, l, ds)
+            u, nrm = np.array([np.cos(h), np.sin(h)]), np.array([-np.sin(h), np.cos(h)])
+            off = 0.0
+            if wob:
+                lam = rng.uniform(*c['wobble_len'])
+                amp = min(rng.uniform(*c['wobble_amp']), c['wobble_curv'] / (2 * np.pi / lam) ** 2)
+                off = amp * np.sin(2 * np.pi * t / lam) * np.sin(np.pi * t / l) ** 2      # 양 끝은 곧게 이어지게
+            pts.append(p + t[:, None] * u + np.asarray(off)[..., None] * nrm if wob else p + t[:, None] * u)
+            p = p + l * u
+        else:
+            a, r = x[1], x[2]
+            th = np.arange(0, abs(a), ds / r)
+            sg = np.sign(a)
+            ctr = p + r * sg * np.array([-np.sin(h), np.cos(h)])
+            ang = h - sg * np.pi / 2 + sg * th
+            pts.append(ctr + r * np.c_[np.cos(ang), np.sin(ang)])
+            p = ctr + r * np.array([np.cos(h - sg * np.pi / 2 + a), np.sin(h - sg * np.pi / 2 + a)])
+            h += a
+    return np.vstack(pts)
 
 
 # ---------- 맵 ----------
@@ -308,7 +403,7 @@ def make_track(seed, hard=False, variant=None):
     for _ in range(TRIES):
         try:
             if is_random:
-                tr, _ = build(f'random_{seed}', grid_center(rng) if use_grid else random_center(rng))
+                tr, _ = build(f'random_{seed}', chicane_center(rng) if CFG['random'].get('chicane') else grid_center(rng) if use_grid else random_center(rng))
                 if not CFG['random']['length'][0] <= tr.length <= CFG['random']['length'][1]:
                     continue
                 if need_s and tr.curv.min() > -0.15:

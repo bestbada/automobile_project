@@ -36,6 +36,7 @@ class Obstacle:
     lane: int                # 0 = 안쪽(1차선), 1 = 바깥쪽(2차선)
     poly: np.ndarray         # 외곽 꼭짓점 (K, 2) 월드 좌표
     kind: str = 'official'   # 차종
+    near_light: bool = False # [추가 2026-12-15 사용자] 매우 어려운 맵: 신호등 정지선 바로 앞에 일부러 둔 장애물(정지선 근처 금지 규칙에서 뺌)
 
 
 @dataclass

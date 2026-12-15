@@ -36,35 +36,85 @@ CY = GRID_Y[0] + (np.arange(GRID_SHAPE[1]) + .5) * CELL
 # ↑ 격자 각 칸(좌우 방향)의 가운데 y(m)
 
 
+OUTLIER = 0.064 + 0.06
+# ↑ 튀는 점 기준(m, 선에 직각): 가장 급한 선(반지름 약 0.74m)이 0.6m 사이에서 직선과 벌어지는 폭 6.4cm + 인지 잡음 약 6cm.
+#   이보다 더 벗어난 점만 버린다(고정 기울기 기준이면 진짜 급커브 점을 버리게 되므로)
+OUTLIER_END = 0.12 + 0.06
+# ↑ 끝점은 안쪽 두 점으로 늘려 본 자리와 비교한다. 늘린 직선과 급커브의 차이(0.74m 반지름, 0.3·0.6m 거리) 약 12cm + 잡음
+
+
+# ■ 역할: 한 선의 보이는 점들 중 튀는 점을 지운다(2026-12-12 사용자 제안). 양옆 점으로 짐작한 자리에서 가장 많이 벗어난 점부터 하나씩
+def drop_outliers(y, vis):
+    vis = vis.copy()
+    while vis.sum() >= 3:
+        v = np.flatnonzero(vis)
+        x = LANE_X[v]
+        worst, bad = 0.0, -1
+        for j in range(len(v)):
+            if 0 < j < len(v) - 1:
+                a, b, lim = j - 1, j + 1, OUTLIER
+                # ↑ 가운데 점: 양옆 점을 이은 직선과 비교
+            else:
+                a, b, lim = (1, 2, OUTLIER_END) if j == 0 else (len(v) - 3, len(v) - 2, OUTLIER_END)
+                # ↑ 끝점: 안쪽 두 점을 이은 직선을 늘려 비교
+            k = (y[v[b]] - y[v[a]]) / (x[b] - x[a])
+            e = abs(y[v[j]] - (y[v[a]] + k * (x[j] - x[a]))) / np.sqrt(1 + k * k)
+            # ↑ 짐작한 자리에서 선에 직각으로 벗어난 거리
+            if e > lim and e - lim > worst:
+                worst, bad = e - lim, v[j]
+        if bad < 0:
+            break
+        vis[bad] = False
+        # ↑ 가장 심한 점 하나만 버리고 다시 본다(튀는 점 하나가 이웃 점까지 이상해 보이게 하므로)
+    return vis
+
+
 # ■ 역할: 앞쪽 거리 10곳마다 '가운데 점선 자리'(y)와 도로 방향 기울기(dy/dx)를 구한다. 모르면 NaN
 def center_line(lane_y, lane_vis):
-    vis = lane_vis > 0
-    slope = np.full(10, np.nan)
-    for k in range(3):
+    vis = np.array([drop_outliers(lane_y[k], lane_vis[k] > 0) for k in range(3)])
+    # ↑ [추가 2026-12-12 사용자] 튀는 점을 먼저 지운다: 반사광 등으로 한 점이 튀어 그 거리 전체를 버리는 일을 줄이려고
+    # [수정 2026-12-12] 선마다 자기 기울기로, 점을 선에 직각(법선) 방향으로 옮겨 점선 자리를 구한다.
+    #   전에는 다른 선의 기울기로 '같은 앞쪽 거리에서 옆으로' 옮겨서, 급커브에서 경계가 안쪽으로 들어와 장애물 모서리를 지웠다(맵 9052).
+    #   커브에서는 안쪽·바깥 선의 기울기가 서로 달라 그 근사가 틀린다
+    est = np.full((3, 10), np.nan)
+    for k, d in enumerate((1.0, 0.0, -1.0)):
+        # ↑ d: 이 선이 점선보다 몇 간격 왼쪽인가(왼쪽 실선 +1, 점선 0, 오른쪽 실선 -1)
         v = np.flatnonzero(vis[k])
-        if len(v) >= 2:
-            s = np.interp(LANE_X, LANE_X[v][1:] / 2 + LANE_X[v][:-1] / 2, np.diff(lane_y[k][v]) / np.diff(LANE_X[v]))
-            # ↑ 이 선의 보이는 점끼리 기울기를 구해 10곳에 채운다
-            slope = np.where(np.isnan(slope), s, slope)
-            # ↑ 먼저 구한 선의 기울기를 쓰고, 없으면 이 선 값으로(세 선은 나란해서 아무 선이나 같다)
-    sec = np.sqrt(1 + np.nan_to_num(slope) ** 2)
-    # ↑ 1/cos(각). 같은 앞쪽 거리에서 잰 좌우 간격 = 직각 간격 × 이 값
-    c = (lane_y - np.array([[1.0], [0.0], [-1.0]]) * PITCH * sec)
-    # ↑ 선마다 '가운데 점선 자리'로 옮긴다: 왼쪽 실선 − 간격, 점선 그대로, 오른쪽 실선 + 간격
-    c = np.where(vis, c, np.nan)
-    n = vis.sum(0)
+        if len(v) < 2:
+            continue
+            # ↑ 점 하나로는 방향을 몰라 직각으로 옮길 수 없다
+        x, y = LANE_X[v], lane_y[k][v]
+        sk = np.gradient(y, x, edge_order=2 if len(v) >= 3 else 1)
+        # ↑ 점마다 기울기(끝점도 세 점으로 정확히. 전에는 끝점에 옆 구간 평균을 써서 커브에서 틀렸다)
+        n = np.sqrt(1 + sk ** 2)
+        cx, cy = x + d * PITCH * sk / n, y - d * PITCH / n
+        # ↑ 선에 직각으로 d × 간격만큼 옮긴 자리 = 점선 위의 점(앞쪽 거리 cx가 조금 달라진다)
+        o = np.argsort(cx)
+        cx, cy = cx[o], cy[o]
+        inside = (LANE_X >= cx[0] - 1e-6) & (LANE_X <= cx[-1] + 1e-6)
+        est[k] = np.where(inside, np.interp(LANE_X, cx, cy), np.nan)
+        # ↑ 옮긴 점들을 다시 앞쪽 거리 10곳에 맞춘다(옮긴 점 범위 밖은 모름)
+    n = (~np.isnan(est)).sum(0)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', RuntimeWarning)
-        # ↑ 선이 하나도 안 보이는 거리는 NaN 평균 경고가 나는데, 그 거리는 아래에서 '모름'으로 처리하므로 경고를 끈다
-        mid = np.nanmean(c, 0)
-        ok = (n > 0) & ((n < 2) | ((np.nanmax(c, 0) - np.nanmin(c, 0)) / sec < SPREAD))
-    # ↑ 간격 확인: 선이 둘 이상 보이는데 서로 가리키는 자리가 다르면(직각 기준 SPREAD 초과) 그 거리는 모름
-    return np.where(ok, mid, np.nan), np.nan_to_num(slope)
+        # ↑ 선이 하나도 없는 거리는 NaN 평균 경고가 나는데, 그 거리는 아래에서 '모름'으로 처리하므로 경고를 끈다
+        mid = np.nanmean(est, 0)
+        spread = np.nanmax(est, 0) - np.nanmin(est, 0)
+    v = np.flatnonzero(n > 0)
+    slope = np.zeros(10)
+    if len(v) >= 2:
+        slope[v] = np.gradient(mid[v], LANE_X[v], edge_order=2 if len(v) >= 3 else 1)
+        # ↑ 점선 자리의 기울기(차 옆 잇기·경계 폭에 씀)
+    sec = np.sqrt(1 + slope ** 2)
+    ok = (n > 0) & ((n < 2) | (spread / sec < SPREAD))
+    # ↑ 간격 확인: 선이 둘 이상인데 서로 가리키는 점선 자리가 직각 기준 SPREAD 넘게 다르면 그 거리는 모름
+    return np.where(ok, mid, np.nan), slope
 
 
 class LaneFilter:
     def __init__(self):
         self.last, self.odd = None, 0
+        self.row_c, self.row_half = np.full(len(CX), np.nan), np.zeros(len(CX))
         # ↑ 기억: 직전 점선 자리(10곳), 연속으로 '튀었다'고 본 횟수
 
     def __call__(self, p):
@@ -76,6 +126,7 @@ class LaneFilter:
             self.odd += 1
             # ↑ 직전과 크게 다름 = 선 자리 뒤바뀜 의심
             if self.odd < JUMP_N:
+                self.row_c = np.full(len(CX), np.nan)
                 return p.occ_grid, 0
                 # ↑ 이번엔 거르지 않는다(기억은 그대로 둠)
         self.odd = 0
@@ -99,44 +150,57 @@ class LaneFilter:
         if p.rear_lane[0] > 0 and len(v) and LANE_X[v[0]] - REAR_X <= 2.5:
             off, head = float(p.rear_lane[1]), float(p.rear_lane[2])
             # ↑ 차 뒤 0.75m 지점이 가까운 차로 중심에서 off만큼 왼쪽, 차가 도로보다 head만큼 왼쪽으로 틀어짐
-            s = np.tan(-head)
-            # ↑ 차 기준으로 본 도로 방향 기울기
-            back = c[v[0]] - s * (LANE_X[v[0]] - REAR_X)
-            # ↑ 앞 첫 점의 점선 자리를 도로 방향으로 뒤 0.75m까지 옮긴 값(어느 차로인지 고르는 기준)
-            cand = np.array([-off + PITCH / 2, -off - PITCH / 2]) * np.sqrt(1 + s * s)
+            sr, sf = np.tan(-head), slope[v[0]]
+            # ↑ 차 기준으로 본 도로 방향 기울기: 뒤(후방 차선)와 앞(전방 첫 점)
+            back = c[v[0]] - (sr + sf) / 2 * (LANE_X[v[0]] - REAR_X)
+            # ↑ 앞 첫 점의 점선 자리를 뒤 0.75m까지 옮긴 값(어느 차로인지 고르는 기준).
+            #   [수정 2026-12-12] 앞쪽 기울기만으로 곧게 옮기던 것을 앞뒤 기울기 평균으로: 휘는 정도가 일정한 커브에서 정확(사용자: 직선인지 곡선인지)
+            cand = np.array([-off + PITCH / 2, -off - PITCH / 2]) * np.sqrt(1 + sr * sr)
             # ↑ 후방이 본 내 차로 중심(-off)의 왼쪽·오른쪽 선 = 점선 후보 둘(내가 오른쪽 차로면 왼쪽 것)
             rc = cand[np.argmin(np.abs(cand - back))]
             if abs(rc - back) < SPREAD:
-                near = (rc, s)
-                # ↑ 앞과 뒤가 서로 맞을 때만 쓴다
-        g = p.occ_grid.copy()
-        i = np.argwhere(g >= 0.5)
-        if not len(i):
-            return g, 0
-        x, y = CX[i[:, 0]], CY[i[:, 1]]
-        cx, sx = np.full(len(x), np.nan), np.zeros(len(x))
+                near = (rc, sr, c[v[0]], sf, LANE_X[v[0]])
+                # ↑ 앞과 뒤가 서로 맞을 때만 쓴다: (뒤 자리, 뒤 기울기, 앞 자리, 앞 기울기, 앞 거리)
+        # 격자 줄(앞뒤 거리 CX)마다 점선 자리 rc와 도로 기울기 rs를 정한다. 모르면 NaN
+        # [수정 2026-12-12] 칠해진 칸마다 계산하던 것을 줄마다로 바꿈: 결과는 같고, 경계를 그림으로 띄워 확인하려고(self.row_c)
+        rc, rs = np.full(len(CX), np.nan), np.zeros(len(CX))
         if len(xs):
             xs, cs, ss = map(np.array, (xs, cs, ss))
             o = np.argsort(xs)
             xs, cs, ss = xs[o], cs[o], ss[o]
-            ok = np.zeros(len(x), bool)
+            ok = np.zeros(len(CX), bool)
             for a in range(len(xs) - 1):
                 if xs[a + 1] - xs[a] <= GAP + 1e-6:
-                    ok |= (x >= xs[a]) & (x <= xs[a + 1])
-            ok |= (np.abs(x[:, None] - xs[None]) <= GAP / 2).any(1)
-            # ↑ 경계가 있는 칸: 이어진 구간 안이거나 보이는 점에서 GAP/2 안
-            cx = np.where(ok, np.interp(x, xs, cs), np.nan)
-            sx = np.interp(x, xs, ss)
+                    ok |= (CX >= xs[a]) & (CX <= xs[a + 1])
+            ok |= (np.abs(CX[:, None] - xs[None]) <= GAP / 2).any(1)
+            # ↑ 경계가 있는 줄: 이어진 구간 안이거나 보이는 점에서 GAP/2 안
+            rc = np.where(ok, np.interp(CX, xs, cs), np.nan)
+            rs = np.interp(CX, xs, ss)
         if near is not None:
-            m = (x < LANE_X[v[0]]) & np.isnan(cx)
-            first = c[v[0]]
-            t = np.clip((x[m] - REAR_X) / (LANE_X[v[0]] - REAR_X), None, 1.0)
-            cx[m] = near[0] + t * (first - near[0])
-            # ↑ 뒤 0.75m의 점선 자리와 앞 첫 점 사이를 곧게 잇는다(뒤 0.75m보다 더 뒤는 같은 기울기로 늘림)
-            sx[m] = near[1]
-        half = (PITCH + MARGIN) * np.sqrt(1 + sx ** 2)
+            y0, s0, y1, s1, x1 = near
+            m = (CX < x1) & np.isnan(rc)
+            h = x1 - REAR_X
+            t = np.clip((CX[m] - REAR_X) / h, 0.0, 1.0)
+            # [수정 2026-12-12] 직선 대신 양 끝의 자리와 방향을 모두 맞추는 곡선(3차 에르밋)으로 잇는다.
+            #   직선으로 잇으면 반지름 2.2m 커브에서 2m 구간 가운데가 약 24cm 어긋나 앞뒤 확인에 걸려 차 옆을 못 걸렀다(맵 9006 등)
+            h00, h10, h01, h11 = 2 * t**3 - 3 * t**2 + 1, t**3 - 2 * t**2 + t, -2 * t**3 + 3 * t**2, t**3 - t**2
+            rc[m] = h00 * y0 + h10 * h * s0 + h01 * y1 + h11 * h * s1
+            rs[m] = ((6 * t**2 - 6 * t) * y0 + (3 * t**2 - 4 * t + 1) * h * s0 + (-6 * t**2 + 6 * t) * y1 + (3 * t**2 - 2 * t) * h * s1) / h
+            # ↑ 곡선의 기울기(경계 폭을 비스듬한 만큼 늘리는 데 씀)
+            back = CX[m] < REAR_X
+            rc[m] = np.where(back, y0 + s0 * (CX[m] - REAR_X), rc[m])
+            rs[m] = np.where(back, s0, rs[m])
+            # ↑ 뒤 0.75m보다 더 뒤는 뒤쪽 방향으로 곧게 늘림
+        half = (PITCH + MARGIN) * np.sqrt(1 + rs ** 2)
         # ↑ 점선에서 바깥 실선까지 + 여유, 비스듬한 만큼 늘림
-        out = ~np.isnan(cx) & (np.abs(y - cx) > half)
+        self.row_c, self.row_half = rc, half
+        # ↑ 확인용으로 남긴다: 줄마다 점선 자리, 지우는 경계까지 거리(그림 그릴 때 씀)
+        g = p.occ_grid.copy()
+        i = np.argwhere(g >= 0.5)
+        if not len(i):
+            return g, 0
+        cx = rc[i[:, 0]]
+        out = ~np.isnan(cx) & (np.abs(CY[i[:, 1]] - cx) > half[i[:, 0]])
         # ↑ 점선 자리에서 (간격 + 여유)보다 먼 칸 = 바깥 실선 밖. 경계를 모르는 칸(NaN)은 남긴다
         g[i[out, 0], i[out, 1]] = 0.0
         return g, int(out.sum())

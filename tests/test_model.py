@@ -8,6 +8,7 @@ from common.interfaces import CELL, GRID_SHAPE, GRID_X, GRID_Y, LANE_X, Percepti
 # ↑ 격자 크기·범위, 차선 점의 x 위치, 인지 결과 양식.
 from mission1.labels import H, W, pixel
 # ↑ 사진 크기와 '3D 점 → 사진 속 위치' 계산 함수(기준이 되는 식).
+from mission1.bev import BEV_SHAPE, CHANNELS
 from mission1.memory import Memory
 # ↑ 기억 장치(그물의 답이 바로 들어가는지 확인용).
 from mission1.model import COLS, IMG_H, IMG_W, LANE_Y_AT, LI, ROWS, Model, lane_col, loss_fn, sensor_grid, to_output
@@ -23,8 +24,8 @@ NET = Model(pretrained=False).eval()
 def target():
     return dict(lane_y=torch.rand(2, 3, 10) - .5, lane_vis=torch.ones(2, 3, 10), stop_exists=torch.ones(2),
                 stop_dist=torch.rand(2) * 3, light=torch.tensor([1, 2]), grid=(torch.rand(2, *GRID_SHAPE) > .9).float(),
-                conf=torch.ones(2, 4))
-    # ↑ 모든 항목을 채점(conf=1)하는 무작위 정답.
+                conf=torch.ones(2, 4), bev=(torch.rand(2, len(CHANNELS), *BEV_SHAPE) > .95).float())
+    # ↑ 모든 항목을 채점(conf=1)하는 무작위 정답. bev = 격자 형식 5장(2026-12-13 추가)
 
 
 # ■ 역할: 그물을 한 번 돌려 답 묶음을 얻는다(사진 2장, 센서값은 무작위).
@@ -121,7 +122,7 @@ def test_conf_zero_is_ignored():
     wrong = dict(lane=dict(lane_y=tgt['lane_y'] + 1), stop=dict(stop_dist=tgt['stop_dist'] + 5),
                  light=dict(light=torch.tensor([2, 1])), grid=dict(grid=1 - tgt['grid']))
     # ↑ 항목마다 정답을 엉뚱하게 바꾼 것.
-    for k, name in enumerate(base):
+    for k, name in enumerate(wrong):
         # ↑ 차선·정지선·신호등·장애물을 하나씩.
         conf = torch.ones(2, 4)
         # ↑ 모두 채점하는 conf에서,
@@ -139,3 +140,21 @@ def test_conf_zero_is_ignored():
         # ↑ 두 사진 모두 채점하지 않으면,
         assert float(loss_fn(out, dict(tgt, conf=conf))[1][name]) == 0
         # ↑ 그 항목의 손실은 0이어야 한다.
+
+
+# ■ 역할: [추가 2026-12-13] 격자 형식 손실도 채점 여부를 따르는지: 장애물=conf[3], 선 3장=conf[0], 정지선=conf[1]
+def test_bev_loss_follows_conf():
+    out, tgt = run(), target()
+    assert out['bev'].shape == (2, len(CHANNELS), *BEV_SHAPE)
+    for ch, k in ((0, 3), (1, 0), (2, 0), (3, 0), (4, 1)):
+        conf = torch.ones(2, 4)
+        conf[0, k] = 0
+        bad = tgt['bev'].clone()
+        bad[0, ch] = 1 - bad[0, ch]
+        # ↑ 첫 사진의 이 채널 정답만 뒤집는다
+        a, b = loss_fn(out, dict(tgt, conf=conf))[1]['bev'], loss_fn(out, dict(tgt, conf=conf, bev=bad))[1]['bev']
+        assert torch.allclose(a, b), CHANNELS[ch]
+        # ↑ 채점하지 않는 채널은 정답을 바꿔도 손실이 같다
+        conf[0, k] = 1
+        assert not torch.allclose(loss_fn(out, dict(tgt, conf=conf, bev=bad))[1]['bev'], a), CHANNELS[ch]
+        # ↑ 채점하면 달라진다

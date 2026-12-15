@@ -12,7 +12,7 @@ from maps.trackgen import CFG as TRACK_CFG
 
 E, SPEC = load('mission1/expert.yaml'), CFG['vehicle']
 HALF, FRONT, REAR = SPEC['width'] / 2, SPEC['front'], SPEC['rear']
-MIRROR, PANEL = SPEC['mirror'], SPEC['panel']
+PANEL = SPEC['panel']
 A = np.linspace(0, 4.0, 81)              # 앞으로 볼 거리
 
 
@@ -45,9 +45,9 @@ def lane_target(track, s, lane, obstacles):
     sw = swing(k)
     d = track.lane_d(lane) + np.sign(k) * sw / 2
     out_l, out_r = (sw, 0.0) if k < 0 else (0.0, sw)     # 왼쪽·오른쪽으로 더 튀어나오는 길이
-    # 장애물 쪽으로 필요한 반폭: 앞 모서리·사이드미러·아크릴판 중 가장 튀어나오는 쪽
-    ms = swing(k, **MIRROR)
-    need_l, need_r = (max(HALF + o, MIRROR['y'] + (ms if o else 0.0)) for o in (out_l, out_r))
+    # 장애물 쪽으로 필요한 반폭: 앞 모서리·아크릴판 중 가장 튀어나오는 쪽
+    #   [바꿈 2026-12-13 사용자: 실차에 사이드미러 없음] 미러(양쪽 1.9cm)를 뺐다
+    need_l, need_r = (HALF + o for o in (out_l, out_r))
     # 오른쪽은 아크릴판이 더 튀어나옴
     need_r = max(need_r, PANEL['y'] + (swing(k, PANEL['x'][1], PANEL['y']) if out_r else 0.0))
     # 장애물 옆을 지날 때는 장애물까지와 실선(안쪽 가장자리)까지 남는 거리를 똑같이 맞춘다
@@ -125,4 +125,8 @@ def expert(state, track, nxt):
         mode = STOP
         left = nxt[0] - E['stop_dist']
         v = min(v, float(np.sqrt(2 * E['a_stop'] * left))) if left > 0.02 else 0.0
+        # [추가 2026-12-13 사용자] 정차구역 안(stop_hold 이내)에 이미 섰으면 초록까지 다시 다가가지 않는다.
+        #   전에는 목표(35cm)보다 2cm만 멀어도 다가가, 인지 거리만 보는 그물이 '빨간불에 서 있다 가끔 출발'을 배웠다
+        if abs(state.v) < E['hold_speed'] and nxt[0] <= E['stop_hold']:
+            v = 0.0
     return DecisionOutput(path, v, mode)

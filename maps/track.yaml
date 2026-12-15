@@ -96,3 +96,38 @@ bigobs:                       # 큰 차 많은 어려운 맵(make_track(seed, va
     curv_max: 0.25
     types: {suv: *suv, pickup: *pickup, van: *van, truck: *truck}
   stop: *hard_stop
+
+extreme:                      # [추가 2026-12-15 사용자] 매우 어려운 맵(make_track(seed, variant='extreme')): 크기는 작게, 운전이 어렵게.
+                              #   좌우 번갈아 커브 4~5개 연속 · 차선이 출렁이는 직선 · 차가 겨우 지나갈 장애물 · 신호등 정지선 바로 앞 장애물.
+                              #   정답 운전사가 실제로 완주하는 시드만 쓴다(mission1/extreme_maps.py가 골라 maps/extreme_seeds.json)
+  random:
+    ratio: 1.0
+    length: [35.0, 100.0]    # [05:35] 커브를 급하게 한 뒤 75m 상한이면 시도 대부분이 탈락해 맵을 못 만드는 씨앗이 생김(60개 중 1개)
+    s_curve_ratio: 0.0        # 연속 S자가 이미 들어감
+    stop_sets: 1              # 빨강·초록·없음 + 빨강 하나 더
+    extra_red: 1
+    chicane:
+      blocks: [2, 3]          # 연속 커브 묶음 수
+      curves: [4, 5]          # 묶음 하나의 커브 수(좌우 번갈아)
+      angle: [60, 110]        # 커브 하나의 꺾임(도) [05:25 45~95에서 더 급하게]
+      radius: [2.2, 3.0]      # 중앙선 반지름(r_min 2.2 = 실차가 돌 수 있는 한계)
+      short: [0.3, 1.2]       # 연속 커브 사이 직선
+      straight: [3.2, 6.0]    # 묶음 사이 직선(정지선 자리)
+      wobble_ratio: 0.6       # 묶음 사이 직선이 출렁일 확률
+      wobble_len: [2.5, 4.5]  # 출렁임 한 파장(m)
+      wobble_amp: [0.10, 0.30]
+      wobble_curv: 0.30       # 출렁임 곡률 한계(1/m). 커브 한계 0.45 안
+      close_min: 40           # 한 바퀴를 닫는 왼쪽 커브 하나의 꺾임 범위(도)
+      close_max: 150
+      close_r: [2.2, 3.5]
+  obstacle:
+    count: [6, 10]
+    gap: 2.6                  # 같은 차로 연속 장애물 빈 거리(기본 3.8)
+    gap_switch: 3.0           # [05:10 조정: 2.6 완주 53%, 3.3 87%, 4.0 97% → 겨우 통과 쪽으로] 차로가 바뀌는 연속 장애물 빈 거리: 앞 장애물을 지나친 뒤(차 길이 + 0.25m) 차로를 옮길 거리. 2.6이면 1.3~2.2m만 남아 정답 운전사도 불가능
+    pass_width: 0.66          # 옆에 남는 폭(기본 0.75): 차 폭 0.55(아크릴판 포함) + 판정 0.07×2 아래 → 선을 밟아야 지나감
+    lateral: 0.15             # 차로 중앙에서 좌우 흔들림(기본 0.08)
+    curv_max: 0.40            # 커브 안에도 둠(기본 어려운 맵 0.25)
+    before_light: {ratio: 1.0, dist: [0.2, 1.0]}
+  stop:
+    extra_ratio: 0.0
+    green_delay: [6.0, 20.0]

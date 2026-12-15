@@ -1,0 +1,4 @@
+/home/lee/cle53_data/m1_perc_long1.pt
+/home/lee/cle53_data/m1_shots_gzfail_cmp_long1
+long1_night_A_00030.png: 정답 없음, 예측 초록 | 점수 none +1.0 RED -11.8 GREEN +1.5 | 초록 점수가 가장 큰 칸: 사진 위쪽 40% 안 (13, 30)/512×115
+long1_night_B_00240.png: 정답 초록, 예측 없음 | 점수 none -3.5 RED -10.3 GREEN -7.3 | 초록 점수가 가장 큰 칸: 사진 위쪽 40% 안 (290, 2)/512×115

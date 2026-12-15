@@ -1,6 +1,7 @@
 """PWM별 주행 측정(엔코더 없이). 카메라(초록 선) + IMU + 라이다 긴급제동.
   python3 drive_run.py --pwm 20 --sec 0.7          시험 모드: 모터 명령을 보내지 않음(아두이노도 안 엶)
   python3 drive_run.py --pwm 20 --sec 0.7 --go     실제 주행 (g 키로 출발, 아무 키 = 긴급제동, 한 번 더 = 모터 0)
+  python3 drive_run.py --pwm 60 --sec 1.5 --cut 0.5 --go   출력 줄이기 제동: 1.5초 뒤 출력 30%로 1초, 그다음 모터 끔
   python3 drive_run.py --selftest                  긴급제동 판단 자체 점검
 먼저: source /opt/ros/humble/setup.bash; source ~/ros2_ws/install/setup.bash"""
 import argparse, csv, glob, json, math, os, select, signal, subprocess, sys, termios, threading, time, tty, warnings
@@ -190,6 +191,8 @@ def main():
     ap.add_argument('--lift', action='store_true', help='뒷바퀴를 든 시험')
     ap.add_argument('--steer', type=float, default=None, help='조향 -1(왼쪽 끝)~1(오른쪽 끝). 없으면 조향 모터를 안 씀')
     ap.add_argument('--step', type=float, default=None, help='직진으로 달리다 이 시각(초)에 --steer 로 꺾기')
+    ap.add_argument('--cut', type=float, default=None, help='[추가 12-15] --sec 뒤 출력을 이 비율로 줄여 --cut_sec 동안 유지(0.5·0.3). 출력 줄이기 제동 감속 측정')
+    ap.add_argument('--cut_sec', type=float, default=1.0)
     ap.add_argument('--selftest', action='store_true')
     a = ap.parse_args()
     if a.selftest:
@@ -197,6 +200,8 @@ def main():
     lim = 5.0 if a.lift else MAX_SEC      # 들고 시험할 때는 차가 달리지 않으므로 5초까지 허용
     if not (0 < a.pwm <= MAX_PWM and 0 < a.sec <= lim):
         sys.exit(f'한계를 넘습니다: pwm 1~{MAX_PWM}, sec ~{lim}')
+    if a.cut is not None and not (0 < a.cut < 1 and 0 < a.cut_sec <= 1.5):
+        sys.exit('--cut 은 0~1 사이(0은 기본 동작=모터 끔), --cut_sec 은 1.5초까지')
     cal = goal = None
     if a.steer is not None:
         if not -1 <= a.steer <= 1 or (a.steer and (a.pwm > CURVE_PWM or a.sec - (a.step or 0) > CURVE_SEC)):
@@ -205,7 +210,7 @@ def main():
         side = cal['left'] if a.steer < 0 else cal['right']
         turn = cal['mid'] + abs(a.steer) * 0.95 * (side - cal['mid'])   # 끝에 부딪히지 않게 95%까지만
         goal = turn if a.step is None else cal['mid']                   # 스텝 시험은 직진으로 출발
-    name = f'{"lift" if a.lift else "run"}_{a.pwm}{"" if a.steer is None else "_s%+d" % round(a.steer * 100)}{"" if a.go else "_dry"}'
+    name = f'{"lift" if a.lift else "run"}_{a.pwm}{"" if a.steer is None else "_s%+d" % round(a.steer * 100)}{"" if a.cut is None else "_c%d" % round(a.cut * 100)}{"" if a.go else "_dry"}'
     n = 1
     while glob.glob(f'{OUT}/{name}_{n}'):
         n += 1
@@ -290,7 +295,7 @@ def main():
             return print(f'출발 취소: {"앞 %.2fm에 장애물이 있거나 차 자세가 바뀜" % d if d else "센서 끊김"}. 다시 실행하세요')
         why, t0 = '시간 종료', time.monotonic()
         emergency = False
-        while time.monotonic() - t0 < a.sec:
+        while time.monotonic() - t0 < a.sec + (a.cut_sec if a.cut is not None else 0):
             if a.step is not None and time.monotonic() - t0 >= a.step:
                 goal = turn                                   # 이 시각부터 꺾는다
             # 정지 조건: 키 → 센서 끊김 → 장애물 순서로 확인
@@ -304,7 +309,7 @@ def main():
             if d:
                 why, emergency = f'장애물 {d:.2f}m', True
                 break
-            send(a.pwm)
+            send(a.pwm if a.cut is None or time.monotonic() - t0 < a.sec else a.pwm * a.cut)   # 줄인 구간도 같은 정지 조건
             time.sleep(0.01)
         ran = time.monotonic() - t0
         print(f'정지: {why}  (달린 시간 {ran:.2f}초)', flush=True)

@@ -178,8 +178,8 @@ def test_clearance():
     st = VehicleState(0, 0, 0)
     assert clearance(st, BOX) == 0.0
     assert abs(clearance(st, BOX + [1.81, 0]) - 0.5) < 1e-6
-    assert abs(clearance(st, BOX + [0.3, 0.8]) - 0.286) < 1e-6      # 옆: 차체(0.25)가 아니라 사이드미러 끝(0.264)부터
-    assert abs(clearance(st, BOX * 0.1 + [-0.1, 0.5]) - 0.225) < 1e-6  # 미러에서 먼 뒤쪽은 차체부터
+    assert abs(clearance(st, BOX + [0.3, 0.8]) - 0.300) < 1e-6      # 옆: 차체(0.25)부터(2026-12-13 실차에 사이드미러 없음, 전에는 미러 끝 0.264부터 0.286)
+    assert abs(clearance(st, BOX * 0.1 + [-0.1, 0.5]) - 0.225) < 1e-6  # 뒤쪽도 차체부터
     assert abs(clearance(st, BOX * 0.1 + [0.345, -0.5]) - 0.17) < 1e-6  # 오른쪽: 아크릴판 끝(0.305)부터
     assert abs(clearance(st, BOX * 0.1 + [0.8, -0.5]) - 0.225) < 1e-3   # 아크릴판보다 앞쪽은 차체부터
     assert clearance(st, BOX * 0.1 + [0.45, -0.29]) == 0.0         # 아크릴판에 닿음
@@ -273,3 +273,34 @@ def test_same_seed_same_run():
         env.reset(3, clean(3))
         runs.append(np.array(follow(env, 0).log))
     assert np.array_equal(*runs)
+
+
+def test_walker_two_legs(monkeypatch):
+    """[2026-12-13] WALKER2=1이면 감독관이 다리 두 개(작은 원 2개)이고, 실선 밖에 있으며 안쪽 다리 가장자리가 edge만큼 떨어진다"""
+    import mission1.fake_perception as fpm
+    monkeypatch.setenv('WALKER2', '1')
+    monkeypatch.setitem(fpm.P['clutter'], 'walker', 1.0)
+    tr = make_track(3)
+    edges = []
+    for seed in range(20):
+        fp = FakePerception(tr, np.random.default_rng(seed))
+        st = on_track(tr, 5.0, lane=1)
+        legs = fp.walker_poly(st)
+        if legs is None:
+            continue
+        assert isinstance(legs, list) and len(legs) == 2
+        d = -tr.project(np.vstack(legs))[1]                        # 중앙선에서 오른쪽으로 거리
+        assert d.min() > tr.lane_pitch + fpm.LINE_HALF - 1e-6      # 실선 밖
+        assert abs(d.min() - (tr.lane_pitch + fpm.LINE_HALF + fp.walker['edge'])) < .01
+        edges.append(fp.walker['edge'])
+    assert len(edges) >= 10 and min(edges) < .10 and max(edges) > .10   # 붙은 경우와 떨어진 경우 둘 다
+
+
+def test_hugging_clutter_both_sides():
+    """[2026-12-13] 실선에 붙은 사람·기둥: 좌우 모두, 모두 실선 밖, 붙은 것(10cm 안)도 있다"""
+    import mission1.fake_perception as fpm
+    polys = [(t, q) for seed in range(10) for t in [make_track(seed)] for q in fpm.hugging_clutter(t, np.random.default_rng(seed))]
+    d = [t.project(q)[1] for t, q in polys]
+    gap = np.array([np.abs(x).min() - t.lane_pitch - fpm.LINE_HALF for (t, _), x in zip(polys, d)])
+    side = np.array([x.mean() > 0 for x in d])
+    assert len(polys) >= 10 and (gap > 0).all() and (gap < .10).any() and side.any() and (~side).any()

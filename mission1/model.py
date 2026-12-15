@@ -21,6 +21,9 @@ from torchvision.ops import FrozenBatchNorm2d
 from common.interfaces import CELL, GRID_SHAPE, GRID_X, GRID_Y, LANE_X, NONE, PerceptionOutput
 # ↑ 격자 칸 크기·범위, 차선 점의 x 위치, '신호 없음' 값, 인지 결과 양식.
 from mission1.fake_perception import P
+from mission1.bev import BEV_CELL, BEV_SHAPE, CHANNELS
+assert BEV_SHAPE == (GRID_SHAPE[0] * 2, GRID_SHAPE[1] * 2) and BEV_CELL * 2 == CELL
+# ↑ 격자 형식은 옛 격자와 범위가 같고 칸만 절반(2.5cm)이라는 가정을 확인한다
 # ↑ 센서 설정표(라이다 위치·기울기, 초음파 위치·방향).
 from mission1.labels import CAM, H, W, F as FOCAL, pixel
 # ↑ 카메라 설정, 사진 크기(1024×576), 초점거리(픽셀), '3D 점 → 사진 속 위치' 계산 함수.
@@ -61,17 +64,18 @@ def prep(img):
 
 
 # ■ 역할: 차 기준 위치(x, y)가 격자의 몇 번째 칸인지와, 격자 안에 있는지를 구한다.
-def cell(x, y):
-    i, j = ((x - GRID_X[0]) / CELL).floor().long(), ((y - GRID_Y[0]) / CELL).floor().long()
+def cell(x, y, size=CELL, shape=GRID_SHAPE):
+    # ↑ [추가 2026-12-12 밤] size·shape: 격자 형식(2.5cm, 180×200)에도 쓰려고. 두 격자는 시작점이 같다
+    i, j = ((x - GRID_X[0]) / size).floor().long(), ((y - GRID_Y[0]) / size).floor().long()
     # ↑ i=앞뒤 방향 칸 번호(0~79), j=좌우 방향 칸 번호(0~59).
-    return i, j, (i >= 0) & (i < GRID_SHAPE[0]) & (j >= 0) & (j < GRID_SHAPE[1])
+    return i, j, (i >= 0) & (i < shape[0]) & (j >= 0) & (j < shape[1])
     # ↑ 칸 번호와 '격자 안인지' 참/거짓을 돌려준다.
 
 
 # ■ 역할: 라이다 360개 값·초음파 6개 값을 90×100 격자 그림 3장(라이다 맞은 칸, 맞은 높이, 초음파 맞은 칸)으로 바꾼다.
-def sensor_grid(scan, us):
+def sensor_grid(scan, us, size=CELL, shape=GRID_SHAPE):
     # ↑ scan=(장수, 360) 거리(m). 0번이 -180°(뒤), 180번이 정면, 각도가 커질수록 왼쪽. us=(장수, 6). 0은 '감지 없음'.
-    g = scan.new_zeros(len(scan), 3, *GRID_SHAPE)
+    g = scan.new_zeros(len(scan), 3, *shape)
     # ↑ 모두 0인 빈 격자 3장을 사진 장수만큼 만든다.
     b = torch.arange(len(scan), device=scan.device)[:, None]
     # ↑ 몇 번째 사진인지 번호(아래에서 칸에 값을 적을 때 쓴다).
@@ -81,7 +85,7 @@ def sensor_grid(scan, us):
     # ↑ 라이다 원판 위에서 앞쪽으로 나간 거리.
     x, y, z = LI['x'] + fwd * np.cos(LI['pitch']), scan * torch.sin(a), LI['z'] - fwd * np.sin(LI['pitch'])
     # ↑ 맞은 지점의 차 기준 위치. 라이다가 앞으로 11° 숙여져 있어 앞으로 갈수록 빛이 낮아진다(z≈0이면 바닥에 맞은 것).
-    i, j, ok = cell(x, y)
+    i, j, ok = cell(x, y, size, shape)
     # ↑ 맞은 지점의 칸 번호와 격자 안인지.
     ok &= (scan > LI['range'][0]) & (a.abs() < LI['fov'])
     # ↑ 너무 가까운 값·감지 없음(0)과, 차체에 가리는 옆·뒤쪽(±100° 밖)은 버린다.
@@ -93,13 +97,59 @@ def sensor_grid(scan, us):
         # ↑ 초음파 6개를 하나씩: 센서 위치(sx, sy)와 보는 방향 h.
         for da in np.linspace(-1, 1, 5) * P['ultrasonic_cone']:
             # ↑ 초음파는 방향을 정확히 모르므로 부채꼴(±7.5°) 안 5개 방향에 모두 표시한다.
-            i, j, ok = cell(sx + us[:, k] * np.cos(h + da), sy + us[:, k] * np.sin(h + da))
+            i, j, ok = cell(sx + us[:, k] * np.cos(h + da), sy + us[:, k] * np.sin(h + da), size, shape)
             # ↑ 그 방향으로 잰 거리만큼 간 지점의 칸 번호.
             ok &= us[:, k] > 0
             # ↑ '감지 없음'(0)은 버린다.
             g[b[:, 0][ok], 2, i[ok], j[ok]] = 1.0
             # ↑ 3번 그림: 초음파가 맞은 칸을 1로 표시한다.
     return g
+
+
+# ■ 역할: [추가 2026-12-15 속도] sensor_grid의 실행용 빠른 판(사진 1장, 넘파이, 각도 cos·sin 미리 계산). 학습은 원래 판 그대로.
+#   인지 노드가 1장씩 부를 때 작은 GPU 연산 수백 번(약 35ms)이 병목 → 0.6ms. 197장 비교에서 그물 출력(bev·차선·정지선·신호) 차이 0
+#   (docs/mission1/추적/인지판단_속도/). 쓰는 곳: mission1/perception_node.py가 M.sensor_grid를 이것으로 바꿈
+_A = np.deg2rad(np.arange(-180., 180., dtype=np.float32)); _CA, _SA = np.cos(_A), np.sin(_A); _FOV = np.abs(_A) < LI['fov']
+_US = [(k, sx, sy, np.float32(np.cos(h + da)), np.float32(np.sin(h + da)))
+       for k, (sx, sy, h) in enumerate(P['ultrasonic']) for da in np.linspace(-1, 1, 5) * P['ultrasonic_cone']]
+_UK = np.array([u[0] for u in _US]); _UX, _UY, _UC, _USN = (np.float32([u[i] for u in _US]) for i in (1, 2, 3, 4))
+
+
+def sensor_grid_np(scan, us, size=CELL, shape=GRID_SHAPE):
+    """scan=(360,), us=(6,) 넘파이 → (1, 3, *shape) 넘파이"""
+    g = np.zeros((1, 3, *shape), np.float32)
+    fwd = scan * _CA
+    x, y, z = np.float32(LI['x']) + fwd * np.float32(np.cos(LI['pitch'])), scan * _SA, np.float32(LI['z']) - fwd * np.float32(np.sin(LI['pitch']))
+    i = np.floor((x - np.float32(GRID_X[0])) / np.float32(size)).astype(int)
+    j = np.floor((y - np.float32(GRID_Y[0])) / np.float32(size)).astype(int)
+    ok = (i >= 0) & (i < shape[0]) & (j >= 0) & (j < shape[1]) & (scan > LI['range'][0]) & _FOV
+    g[0, 0, i[ok], j[ok]] = 1.0
+    g[0, 1, i[ok], j[ok]] = np.clip(z[ok] * 4, -1, 2)
+    d = us[_UK]
+    i = np.floor((_UX + d * _UC - np.float32(GRID_X[0])) / np.float32(size)).astype(int)
+    j = np.floor((_UY + d * _USN - np.float32(GRID_Y[0])) / np.float32(size)).astype(int)
+    ok = (i >= 0) & (i < shape[0]) & (j >= 0) & (j < shape[1]) & (d > 0)
+    g[0, 2, i[ok], j[ok]] = 1.0
+    return g
+
+
+def sensor_grid_fast(scan, us, size=CELL, shape=GRID_SHAPE):
+    """sensor_grid와 같은 부르는 법(텐서). 1장이 아니면 원래 판으로"""
+    if len(scan) != 1:
+        return sensor_grid(scan, us, size, shape)
+    return torch.from_numpy(sensor_grid_np(scan[0].cpu().numpy(), us[0].cpu().numpy(), size, shape)).to(scan.device)
+
+
+_MS = {}
+
+
+def prep_gpu(img, dev):
+    """[추가 2026-12-15 속도] prep과 같은 값, 정규화만 GPU에서(축소는 cv2 그대로: GPU 축소는 값이 달라 차선 최대 13.8cm 차). 18 → 3.9ms. (1, 3, H, W)"""
+    if dev not in _MS:
+        _MS[dev] = (torch.tensor(MEAN, device=dev).view(1, 3, 1, 1), torch.tensor(STD, device=dev).view(1, 3, 1, 1))
+    m, s = _MS[dev]
+    x = cv2.resize(img, (IMG_W, IMG_H), interpolation=cv2.INTER_AREA)
+    return (torch.from_numpy(x).to(dev).permute(2, 0, 1)[None].flip(1).float() / 255 - m) / s
     # ↑ (장수, 3, 80, 60) 격자 그림을 돌려준다.
 
 
@@ -137,19 +187,24 @@ class Model(nn.Module):
         # ↑ 신호등 머리: 1/8 지도의 위쪽 부분에서 칸마다 없음/빨강/초록 점수를 낸다.
         self.grid_head = nn.Sequential(conv(68, 64), conv(64, 64), nn.Conv2d(64, 1, 1))
         # ↑ 장애물 머리: 바닥에 펼친 사진 특징 64장 + 센서 그림 4장 → 칸마다 '장애물 있음' 점수.
+        self.bev_head = nn.Sequential(conv(68, 64), conv(64, 64), conv(64, 64), nn.Conv2d(64, len(CHANNELS), 1))
+        # ↑ [추가 2026-12-12 밤, 사용자: 격자 형식] 2.5cm 격자 5장(장애물·왼쪽 실선·점선·오른쪽 실선·정지선) 점수.
+        #   옛 머리(차선 숫자·5cm 격자)는 평가 지표와 ROS 노드가 아직 써서 남겨 둔다
 
-        i, j = np.mgrid[0:GRID_SHAPE[0], 0:GRID_SHAPE[1]]
-        # ↑ 격자 모든 칸의 번호 표.
-        c = np.c_[GRID_X[0] + (i.ravel() + .5) * CELL, GRID_Y[0] + (j.ravel() + .5) * CELL, np.zeros(i.size)]
-        # ↑ 각 칸 가운데의 차 기준 위치(높이 0 = 바닥).
-        uv, ok = pixel(c)
-        # ↑ 그 바닥 점이 사진의 어디에 찍히는지와 사진 안에 들어오는지(labels.pixel 그대로).
-        g = np.where(ok[:, None], uv / [W, H] * 2 - 1, -2.0).reshape(1, *GRID_SHAPE, 2)
-        # ↑ 사진 속 위치를 -1~1 범위로 바꾼다(grid_sample이 쓰는 표기). 사진 밖은 -2로 두어 0이 뽑히게 한다.
-        self.register_buffer('bev_at', torch.tensor(g, dtype=torch.float32), persistent=False)
-        # ↑ 고정 표로 그물에 붙여 둔다(배우는 값이 아님. GPU로 옮길 때 함께 옮겨진다).
-        self.register_buffer('cam_ok', torch.tensor(ok.reshape(1, 1, *GRID_SHAPE), dtype=torch.float32), persistent=False)
-        # ↑ '카메라에 바닥이 보이는 칸' 그림 1장(보이면 1).
+        for tag, size, shape in (('', CELL, GRID_SHAPE), ('2', BEV_CELL, BEV_SHAPE)):
+            # ↑ 옛 5cm 격자('')와 격자 형식 2.5cm('2') 두 벌을 만든다
+            i, j = np.mgrid[0:shape[0], 0:shape[1]]
+            # ↑ 격자 모든 칸의 번호 표.
+            c = np.c_[GRID_X[0] + (i.ravel() + .5) * size, GRID_Y[0] + (j.ravel() + .5) * size, np.zeros(i.size)]
+            # ↑ 각 칸 가운데의 차 기준 위치(높이 0 = 바닥).
+            uv, ok = pixel(c)
+            # ↑ 그 바닥 점이 사진의 어디에 찍히는지와 사진 안에 들어오는지(labels.pixel 그대로).
+            g = np.where(ok[:, None], uv / [W, H] * 2 - 1, -2.0).reshape(1, *shape, 2)
+            # ↑ 사진 속 위치를 -1~1 범위로 바꾼다(grid_sample이 쓰는 표기). 사진 밖은 -2로 두어 0이 뽑히게 한다.
+            self.register_buffer('bev_at' + tag, torch.tensor(g, dtype=torch.float32), persistent=False)
+            # ↑ 고정 표로 그물에 붙여 둔다(배우는 값이 아님. GPU로 옮길 때 함께 옮겨진다).
+            self.register_buffer('cam_ok' + tag, torch.tensor(ok.reshape(1, 1, *shape), dtype=torch.float32), persistent=False)
+            # ↑ '카메라에 바닥이 보이는 칸' 그림 1장(보이면 1).
         q = np.c_[np.repeat(LANE_X, COLS), Y_AT.ravel(), np.zeros(Y_AT.size)]
         v = pixel(q)[0][:, 1].reshape(10, COLS) / H * 2 - 1
         # ↑ 차선 점 10곳 × 192칸의 바닥이 사진의 몇 번째 행에 찍히는지(-1~1 표기).
@@ -161,9 +216,10 @@ class Model(nn.Module):
         # ↑ 고정 표로 붙여 둔다.
 
     # ■ 역할: 사진 특징 지도를 '위에서 내려다본' 90×100 격자로 옮긴다(칸마다 그 바닥 점이 찍힌 자리의 특징을 가져옴).
-    def bev(self, p):
-        # ↑ p=(장수, 채널, 세로, 가로) 특징 지도.
-        return F.grid_sample(p, self.bev_at.expand(len(p), -1, -1, -1).to(p.dtype), align_corners=False)
+    def bev(self, p, tag=''):
+        # ↑ p=(장수, 채널, 세로, 가로) 특징 지도. tag='2'면 2.5cm 격자(180×200)로.
+        at = getattr(self, 'bev_at' + tag)
+        return F.grid_sample(p, at.expand(len(p), -1, -1, -1).to(p.dtype), align_corners=False)
         # ↑ 고정 위치표대로 값을 뽑는다. 사진에 안 보이는 칸은 0이 된다.
 
     def forward(self, img, scan, us):
@@ -198,7 +254,11 @@ class Model(nn.Module):
         # ↑ 장애물: 바닥에 펼친 사진 특징 + 라이다 2장 + 초음파 1장 + 카메라 유효영역 1장을 겹친다(68장).
         grid = self.grid_head(x)[:, 0].float()
         # ↑ 칸마다 '장애물 있음' 점수(90×100).
-        return dict(lane_logits=lane_logits, lane_y=lane_y, lane_vis=lane_vis, stop=stop, light=light, grid=grid)
+        x = torch.cat([self.bev(p, '2'), sensor_grid(scan, us, BEV_CELL, BEV_SHAPE).to(p.dtype),
+                       self.cam_ok2.expand(len(p), -1, -1, -1).to(p.dtype)], 1)
+        bev = self.bev_head(x).float()
+        # ↑ [추가 2026-12-12 밤] 격자 형식 5장 점수(180×200). 같은 재료를 2.5cm로 펼쳐 쓴다
+        return dict(lane_logits=lane_logits, lane_y=lane_y, lane_vis=lane_vis, stop=stop, light=light, grid=grid, bev=bev)
         # ↑ 답 묶음을 돌려준다. '점수'(로짓)는 0보다 크면 '그렇다' 쪽이다.
 
 
@@ -244,7 +304,23 @@ def loss_fn(out, tgt):
     # ↑ Dice: 예측한 칸들과 정답 칸들이 겹치는 정도(완전히 겹치면 0).
     grid = mean(bce.mean((1, 2)) + dice, conf[:, 3])
     # ↑ 장애물 = 칸 손실 + Dice.
-    parts = dict(lane=lane, stop=stop, light=light, grid=2 * grid)
+    # [추가 2026-12-12 밤] 격자 형식 5장: 채널마다 칸 손실 + Dice. 선·정지선 정답은 부드러운 띠(0~1)
+    #   채점 여부: 장애물=conf[3], 선 3장=conf[0], 정지선=conf[1](반쯤 걸친 정지선은 빼는 기존 규칙 그대로)
+    gb, pb = tgt['bev'], out['bev'].sigmoid()
+    pw = torch.tensor([15., 3., 3., 3., 3.], device=conf.device)[None, :, None, None]
+    # ↑ [자동 조정 2026-12-13 11시] e200(무게 10) 장애물 굵기 1.16배로 1.2배까지 여유, 재현 90.2(−1.8%p) → 재현 우선(사용자 규칙)으로 10 → 15
+    # ↑ [자동 조정 2026-12-13 06시] e100(무게 7)에서 장애물 재현 -2.05%p·작은 물체 -2.2%p(굵기 1.18배) → 7 → 10(규칙 상한)
+    # ↑ [자동 조정 2026-12-13 05시, 사용자 규칙] e80에서 장애물 재현 -1.48%p·작은 물체 -1.6%p(굵기 1.23배) → 장애물 5 → 7
+    # ↑ [수정 2026-12-13 사용자: 장애물 인지 자체는 정확해야 한다, 피할지는 판단부 몫] 장애물 30 → 5. 30이면 장애물 확률 3%만 넘어도 칠해 1.42배 굵었다.
+    #   미리 보기에서 3은 굵기 1.25배·작은 물체 재현 -0.8%p라, 놓치는 쪽을 덜 줄이려고 5(사용자). 선 재현이 평가마다 떨어지면 선 무게도 올린다(사용자)
+    # ↑ [수정 2026-12-13 사용자: 선이 정답보다 한 칸 굵게 칠해짐] 선 채널 무게 10 → 3. 부드러운 띠(정답 t)에서 무게 w일 때
+    #   최적 확률 = w·t / (w·t + 1 − t). 가운데에서 두 칸 옆(t = 0.135)이 w=10이면 0.61로 50%를 넘어 한 칸 더 칠했다.
+    #   w < 6.4면 50% 아래(w=3이면 0.32) → 정답 띠(50% 넘는 칸 약 3칸)와 같은 굵기. 장애물은 정답이 0/1이라 30 그대로
+    # ↑ 칠한 칸이 드물어 놓치면 크게 벌한다(장애물은 옛 격자와 같은 30, 선은 띠가 넓어 10)
+    bce = F.binary_cross_entropy_with_logits(out['bev'], gb, pos_weight=pw, reduction='none').mean((2, 3))
+    dice = 1 - (2 * (pb * gb).sum((2, 3)) + 1) / (pb.sum((2, 3)) + gb.sum((2, 3)) + 1)
+    bev = mean(bce + dice, conf[:, [3, 0, 0, 0, 1]])
+    parts = dict(lane=lane, stop=stop, light=light, grid=2 * grid, bev=2 * bev)
     # ↑ 항목별 손실(장애물은 2배).
     return sum(parts.values()), parts
     # ↑ (전체 손실, 항목별 손실)을 돌려준다.

@@ -13,13 +13,14 @@ import cv2
 import numpy as np
 # ↑ 수학 도구 numpy를 np라는 짧은 이름으로 가져온다. 배열 계산과 난수에 쓴다.
 
+from mission1.bev import cells, filter_hits
 from common.interfaces import CELL, GREEN, GRID_SHAPE, GRID_X, GRID_Y, LANE_X, NONE, RED, PerceptionOutput, VehicleState
 # ↑ 공용 상수(격자 칸 크기 CELL, 신호 값 NONE/RED/GREEN, 격자 범위, 차선 점의 x 위치)와
 # ↑ 인지 결과 양식(PerceptionOutput), 차 상태 양식(VehicleState)을 가져온다.
 from mission1.fake_perception import FRONT, ORG, DIR, SENSOR, FakePerception, P, raycast, visible
 # ↑ 차 앞끝 거리(FRONT), 센서 광선의 시작점(ORG)과 방향(DIR), 가짜 인지부, 센서 설정표(P),
 # ↑ 광선이 장애물에 닿는 거리 계산(raycast), 그 센서가 실제로 볼 수 있는지 판정(visible)을 가져온다.
-from mission1.scene import lamp_y, scene_track
+from mission1.scene import lamp_y, post_poly, scene_track
 # ↑ 신호등 안 등의 좌우 위치 계산 함수와, 장면 표 → 트랙 지도 변환 함수를 가져온다.
 
 W, H = 1024, 576
@@ -98,7 +99,7 @@ def obstacle_grid(polys, heights, keep=None):
     # ↑ 모든 칸이 0(비어 있음)인 격자를 만든다.
     if not polys:
         # ↑ 장애물이 하나도 없으면 아래를 실행한다.
-        return g
+        return np.zeros((0, 2)) if isinstance(keep, str) else g
         # ↑ 빈 격자를 그대로 돌려준다.
     dist, edge = raycast(polys, True)
     # ↑ 센서 광선마다 '처음 닿는 장애물까지 거리'와 '닿은 변의 번호'를 구한다.
@@ -108,8 +109,11 @@ def obstacle_grid(polys, heights, keep=None):
     # ↑ 무언가에 닿은 광선만 참.
     dist = np.where(hit, dist, 99.0)
     # ↑ 안 닿은 광선은 거리를 99m로 둔다(계산 오류 방지).
-    p = (ORG + dist[:, None] * DIR)[hit & visible(dist, h) & (SENSOR >= 0 if keep is None else keep)]      # 신경망은 전방 사진만 받으므로 후방 카메라 몫은 뺀다
+    p = (ORG + dist[:, None] * DIR)[hit & visible(dist, h) & (SENSOR >= 0 if keep is None or isinstance(keep, str) else keep)]      # 신경망은 전방 사진만 받으므로 후방 카메라 몫은 뺀다
     # ↑ 닿았고 센서가 실제로 볼 수 있는 광선만 남겨, 닿은 지점의 위치를 구한다.
+    if isinstance(keep, str):
+        return p
+        # ↑ [추가 2026-12-12 밤] 격자 형식(bev_label)은 닿은 점 위치 자체가 필요하다
     i = np.floor((p - [GRID_X[0], GRID_Y[0]]) / CELL).astype(int)
     # ↑ 그 위치가 격자의 몇 번째 칸인지 계산한다.
     i = i[((i >= 0) & (i < GRID_SHAPE)).all(1)]
@@ -195,23 +199,35 @@ def label(scene, pose, track=None):
             # ↑ 다음 정지선으로 넘어간다.
         c, s = np.cos(t['yaw']), np.sin(t['yaw'])
         # ↑ 신호등 방향의 코사인·사인 값(회전 계산용).
-        y = lamp_y(t['state'], t['flip'])
+        y = lamp_y(t['state'], t)
         # ↑ 켜져 있는 등의 신호등 중심 기준 좌우 위치(m).
         lx, ly = t['x'] - .051 * c - y * s, t['y'] - .051 * s + y * c
         # ↑ 켜진 등의 월드 좌표: 신호등 중심에서 앞쪽 5.1cm, 옆으로 y만큼 떨어진 곳을 신호등 방향에 맞춰 돌려 더한다.
-        q = np.r_[st.to_body([[lx, ly]])[0], t['z']][None]
-        # ↑ 그 등의 위치를 차 기준으로 바꾸고 신호등 높이 z를 붙여 3D 점 한 개(한 줄짜리 목록)로 만든다.
+        # [수정 2026-12-14 사용자: 화면에 안 보이면 '없음'] 전에는 등 중심 한 점만 봐서, 등이 화면 끝에 반쯤 걸치면
+        #   중심이 밖이라 '없음'인데 사진에는 등이 또렷이 보였다(Gazebo 검토에서 이런 정답 틀림이 그물마다 2~5장).
+        #   → 등 원판 위 9점(중심 + 반지름 80% 둘레 8점)이 얼마나 보이는지로 정한다
+        R = .052 * t.get('size', 1.0)
+        # ↑ 등 원판 반지름(m): scene.py의 Gazebo 모델과 같은 값(5.2cm × 크기 배율).
+        a = np.linspace(0, 2 * np.pi, 8, endpoint=False)
+        # ↑ 둘레 8점의 각도(0°, 45°, …, 315°).
+        oy, oz = np.r_[0, .8 * R * np.cos(a)], np.r_[0, .8 * R * np.sin(a)]
+        # ↑ 9점의 원판 위 위치: 옆(신호등 기준 좌우) oy, 위아래 oz. 첫 점은 중심(0, 0).
+        q = np.c_[st.to_body(np.c_[lx - oy * s, ly + oy * c]), t['z'] + oz]
+        # ↑ 9점을 월드 좌표(옆 방향은 신호등 방향에 맞춰 돌림) → 차 기준으로 바꾸고 높이를 붙여 3D 점 9개로 만든다.
+        seen = see(q).mean()
+        # ↑ 9점 중 사진에 보이는(화면 안, 장애물에 안 가림) 비율.
         dist = float(np.hypot(q[0, 0] - CAM['x'], q[0, 1]))
-        # ↑ 카메라에서 등까지 위에서 본 수평 거리(m).
-        if dist < best and see(q)[0]:
-            # ↑ 지금까지의 최단 거리보다 가깝고 사진에 보이면 아래를 실행한다.
+        # ↑ 카메라에서 등 중심까지 위에서 본 수평 거리(m).
+        if dist < best and seen > 0:
+            # ↑ 지금까지의 최단 거리보다 가깝고 등이 조금이라도 보이면 아래를 실행한다.
             best = dist
             # ↑ 가장 가까운 불 거리를 갱신한다.
             out.light_state = GREEN if t['state'] == 'green' else RED
             # ↑ 초록불일 때만 정답을 '초록'으로, 빨간불·노란불이면 '빨강(정지)'으로 기록한다.
             # [수정 2026-12-10] 이유: 노란불은 정지로 판단하기로 함(사용자 결정). 전에는 빨강이 아니면 모두 초록이었다
-            out.conf[2] = float(dist < LIGHT_NEAR)
-            # ↑ 카메라에서 6.5m 안이면 채점함(1), 6.5~10m면 채점 안 함(0)으로 표시한다.
+            out.conf[2] = float(dist < LIGHT_NEAR and seen >= .5)
+            # ↑ 6.5m 안이고 등의 절반 이상 보이면 채점함(1). 6.5~10m이거나 절반 미만만 걸치면 채점 안 함(0, 아래에서 '없음'으로).
+            #   절반 미만은 정지선과 같은 이유(애매하게 걸친 사진을 억지로 가르치면 헷갈림)로 채점에서 뺀다
     if out.conf[2] == 0:
         # ↑ 채점 안 하는 상태면 아래를 실행한다.
         out.light_state = NONE
@@ -221,6 +237,48 @@ def label(scene, pose, track=None):
     # ↑ 장애물이 있는 칸을 표시한 격자(차 뒤 1m~앞 3m, 좌우 1.5m, 5cm 칸, 80×60)를 구한다.
     return out
     # ↑ 완성된 정답을 돌려준다.
+
+
+# ■ 역할: [추가 2026-12-12 밤, 격자 형식] 사진 한 장의 격자 정답(칸 번호 묶음, mission1/bev.py의 5채널).
+#   장애물 = 전방 센서(라이다·전방 카메라·초음파) 광선이 닿은 점. 차선 = 전방 사진 화면 안의 바닥 점(장애물에 가려도, 2026-12-14), 정지선 = 화면 안이고 장애물에 안 가린 점.
+#   왼쪽·오른쪽 실선은 도로 진행 방향 기준. 점선은 끊긴 곳도 이어서 칠한다(선이 지나는 자리를 배우게)
+def bev_label(scene, pose, track=None):
+    tr = track or scene_track(scene)
+    # ↑ 트랙 지도(미리 만든 것이 있으면 그것).
+    st = VehicleState(*pose)
+    # ↑ 촬영한 차 위치.
+    polys, heights = scene_obstacles(scene, st, tr)
+    # ↑ 장애물 외곽(차 기준)과 높이.
+    see = lambda q: pixel(q)[1] & ~hidden(q, polys, heights)
+    # ↑ 바닥 점이 전방 사진에 보이고 장애물에 안 가렸는지.
+    src = dict(obs=cells(filter_hits(obstacle_grid(polys, heights, 'points'), polys)))
+    # ↑ 점 1개만 닿은 물체, 차체에서 2m 넘게 떨어진 작은 물체는 뺀다(bev.filter_hits, 판단부 2D 가짜 인지와 같은 규칙)
+    # ↑ 장애물 채널: 센서 광선이 닿은 점들을 2.5cm 칸으로.
+    s0 = tr.project([[st.x, st.y]])[0][0]
+    # ↑ 차(뒷축)가 트랙을 따라 몇 m 지점에 있는지.
+    idx = (int(s0 / tr.ds) + np.arange(-int(1.5 / tr.ds), int(5.0 / tr.ds))) % len(tr.center)
+    c, nr = tr.center[idx], tr.nor[idx]
+    c, nr = np.vstack([c, (c[:-1] + c[1:]) / 2]), np.vstack([nr, (nr[:-1] + nr[1:]) / 2])
+    # ↑ 차 뒤 1.5m ~ 앞 5m의 도로 중심선, 2.5cm 간격(칸 크기와 같게)
+    for name, d in (('left', tr.lane_pitch), ('dash', 0.0), ('right', -tr.lane_pitch)):
+        b = st.to_body(c + d * nr)
+        # ↑ 중심선에서 옆으로 d만큼 옮긴 선(왼쪽 실선 +, 점선 0, 오른쪽 실선 -)을 차 기준 좌표로.
+        src[name] = cells(b[pixel(np.c_[b, np.zeros(len(b))])[1]])
+        # ↑ [바꿈 2026-12-14 사용자] 사진 화면 안의 점은 장애물에 가려도 칸으로 남긴다(보이는 두 선으로 가려진 선을 예측하게). 정지선은 그대로 가림
+    stop = []
+    for t in scene['stops']:
+        if abs((t['s'] - s0 + tr.length / 2) % tr.length - tr.length / 2) < 5.0:
+            # ↑ 트랙을 따라 앞뒤 5m 안의 정지선만(한 바퀴 이어짐을 고려).
+            dd = np.arange(-tr.lane_pitch, tr.lane_pitch, 0.02)
+            # ↑ 도로 폭 전체(왼쪽 실선~오른쪽 실선)를 2cm 간격으로.
+            b = st.to_body(tr.xy(np.full(len(dd), t['s']), dd)[0])
+            # ↑ 정지선 위 점들을 차 기준 좌표로.
+            stop.append(b[see(np.c_[b, np.zeros(len(b))])])
+            # ↑ 보이는 점만 모은다.
+    src['stop'] = cells(np.vstack(stop) if stop else np.zeros((0, 2)))
+    # ↑ 정지선 채널.
+    return src
+    # ↑ 채널 이름 → 칸 번호 묶음. 그림은 bev.render로 그린다.
 
 
 # ■ 역할: 어두운 사진을 평균 밝기가 비슷해지도록 밝게 만든다(확인용 그림에만 쓴다).
@@ -403,6 +461,10 @@ def scene_obstacles(scene, st, tr):
                 ring = d['leg_r'] * np.c_[np.cos(np.arange(12) * np.pi / 6), np.sin(np.arange(12) * np.pi / 6)]
                 polys.append(st.to_body(ring + [cx, cy]))
                 heights.append(d['leg_len'])
+    for q in scene.get('posts', []):                          # 실선 밖 기둥(2026-12-13): 바닥 모양 그대로
+        if np.hypot(q['x'] - st.x, q['y'] - st.y) < 6.0:
+            polys.append(st.to_body(post_poly(q)))
+            heights.append(q['h'])
     if scene.get('world'):
         for poly, top in venue_objects(scene['world'], LOBBY_INSIDE if 'hard' in scene else ()):
             if np.hypot(poly[:, 0].mean() - st.x, poly[:, 1].mean() - st.y) < 6.0:

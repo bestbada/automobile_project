@@ -14,14 +14,19 @@ SUB = 5                                  # 판정 주기 = SUB * H
 
 
 class Mission1Env:
-    def reset(self, seed=0, track=None, noise=True, slip=False):
-        """seed로 맵·차량 특성·노이즈가 모두 정해진다. noise=False면 무작위화 없는 깨끗한 상태"""
+    def reset(self, seed=0, track=None, noise=True, slip=False, start=None):
+        """seed로 맵·차량 특성·노이즈가 모두 정해진다. noise=False면 무작위화 없는 깨끗한 상태
+        start=(x, y, 방향, 속도)면 출발선 대신 그 상태에서 시작(실패 지점 연습, 2026-12-13 사용자). 심판 출발·도착은 부르는 쪽이 track에 맞춰 둔다"""
         rng = np.random.default_rng([seed, 1])
         self.track = track or make_track(seed)
         tr = self.track
         # 차 앞 끝이 출발선 2cm 뒤
         (x, y), h = tr.xy(tr.start_s - SPEC['front'] - 0.02, tr.lane_d(tr.home_lane))
+        if start is not None:
+            x, y, h = start[:3]
         self.vehicle = Vehicle(x, y, h, random_params(rng, slip) if noise else base_params(slip))
+        if start is not None:
+            self.vehicle.st['v_x'] = float(start[3])
         # 제어기는 차의 무작위 특성을 모르고 기본값만 안다
         self.controller = Controller(SPEC, CFG['controller'], base_params(slip), CFG['dt'])
         self.perception = FakePerception(tr, rng, noise)
@@ -34,7 +39,8 @@ class Mission1Env:
     def _obs(self):
         st = self.vehicle.state
         return dict(perception=self.perception.observe(st, self.judge.next_stop(), self.judge.t),
-                    v_cmd=float(self.last.v_target), steer=st.steer, last=self.last)
+                    v_cmd=float(self.last.v_target), steer=st.steer, last=self.last,
+                    bev=self.perception.src)                 # 격자 형식용 칸 번호(mission1/bev.py, 2026-12-12 밤)
 
     def step(self, d):
         self.last = d

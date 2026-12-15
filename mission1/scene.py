@@ -1,5 +1,10 @@
 """인지부 학습용 Gazebo 장면: 공식 트랙 위에 장애물·신호등·정지선을 무작위로 놓는다(시드 하나 = 장면 하나).
 장면은 JSON으로 저장할 수 있는 dict. 정답(labels.py)은 이 dict만 보고 계산한다."""
+import hashlib
+import json
+import os
+import pickle
+
 import numpy as np
 # ↑ 수학 도구 numpy를 np라는 짧은 이름으로 가져온다. 난수 생성과 배열(숫자 묶음) 계산에 쓴다.
 
@@ -90,7 +95,8 @@ def make_scene(seed):
         # ↑ 정지선에서 back만큼 더 진행한 중앙선 위 지점의 월드 좌표 p와 도로 방향 h(라디안)를 구한다. 0.0은 좌우 치우침 없음.
         stops.append(dict(s=float(st.s), painted=i < n_paint, state=state, zone_len=st.zone_len,
         # ↑ 정지선 하나의 정보를 목록에 추가한다: 위치 s, 바닥에 그려져 있는지(painted), 신호 상태, 정차구역 길이.
-                          crosswalk_len=st.crosswalk_len, x=float(p[0]), y=float(p[1]), z=float(z), yaw=float(h), flip=flip))
+                          crosswalk_len=st.crosswalk_len, x=float(p[0]), y=float(p[1]), z=float(z), yaw=float(h), flip=flip,
+                          size=lamp_size(seed, i)))
                           # ↑ 횡단보도 길이, 신호등의 월드 위치 x·y, 높이 z, 방향 yaw, 좌우 뒤집힘을 이어서 담는다.
                           # ↑ float()는 JSON 저장이 되도록 일반 숫자로 바꾸는 것이다.
     obstacles = [dict(s=o.s, lane=o.lane, kind=o.kind, poly=o.poly.tolist(), height=float(rng.uniform(.30, .50)),
@@ -105,22 +111,86 @@ def make_scene(seed):
 #   다른 도로 구간과 겹치지 않게 모든 도로에서 실선+0.25m 넘게 떨어진 자리만 쓴다. near=(x, y, r): 이 원 안에만(어려운 장면)
 def add_people(scene, tr, rng, near=None):
     people = []
+
+    def ok(p, gap=.7):
+        # ↑ 어려운 장면 원 안인지, 다른 사람과 gap(m) 넘게 떨어졌는지
+        return not (near and np.hypot(p[0] - near[0], p[1] - near[1]) > near[2]) and \
+            all(np.hypot(p[0] - q['x'], p[1] - q['y']) >= gap for q in people)
+
+    def person(p, yaw):
+        return dict(x=float(p[0]), y=float(p[1]), yaw=float(yaw), h=float(rng.uniform(1.6, 1.85)),
+                    shirt=rng.uniform(.05, .95, 3).tolist(), pants=rng.uniform(.05, .6, 3).tolist(),
+                    skin=(np.array([.95, .78, .65]) * rng.uniform(.55, 1.0)).tolist())
+
+    def hugging(s, side, edge):
+        # ↑ [추가 2026-12-13 사용자] 실선 바로 밖에 길 방향으로 선 사람(다리 두 개가 좌우로 나란히). edge = 실선 바깥 가장자리 → 안쪽 다리 가장자리(m)
+        #   다리가 하나라도 실선에 걸리거나 다른 도로에 가까우면 None
+        h = tr.xy(s, 0.0)[1]
+        yaw = h + rng.choice([0.0, np.pi]) + rng.uniform(-.3, .3)
+        p, _ = tr.xy(s, side * (tr.lane_pitch + LINE_HALF + edge + LEG_R + LEG_Y))
+        legs = p + LEG_Y * np.array([[-np.sin(yaw), np.cos(yaw)], [np.sin(yaw), -np.cos(yaw)]])
+        if (np.abs(tr.project(legs)[1]) - LEG_R < tr.lane_pitch + LINE_HALF).any():
+            return None
+        return p, yaw
+
     for _ in range(200):
         if len(people) >= rng.integers(6, 13):
             break
         side = rng.choice([-1, 1])
+        if rng.random() < .5:
+            # [추가 2026-12-13 사용자] 절반은 실선 바로 밖(다리 가장자리 1~10cm). 실선 옆 사람을 인지부가 격자에 칠하고 실선과 헷갈리지 않게
+            r = hugging(rng.uniform(0, tr.length), side, rng.uniform(.01, .10))
+            if r and ok(r[0]):
+                people.append(person(*r))
+            continue
         p, h = tr.xy(rng.uniform(0, tr.length), side * (tr.lane_pitch + rng.uniform(.3, 2.0)))
         if abs(tr.project(p[None])[1][0]) < tr.lane_pitch + .25:
             continue
-        if near and np.hypot(p[0] - near[0], p[1] - near[1]) > near[2]:
+        if not ok(p):
             continue
-        if any(np.hypot(p[0] - q['x'], p[1] - q['y']) < .7 for q in people):
-            continue
-        people.append(dict(x=float(p[0]), y=float(p[1]), yaw=float(rng.uniform(-np.pi, np.pi)), h=float(rng.uniform(1.6, 1.85)),
-                           shirt=rng.uniform(.05, .95, 3).tolist(), pants=rng.uniform(.05, .6, 3).tolist(),
-                           skin=(np.array([.95, .78, .65]) * rng.uniform(.55, 1.0)).tolist()))
+        people.append(person(p, rng.uniform(-np.pi, np.pi)))
+    # [추가 2026-12-13 사용자] 감독관 2~4명: 오른쪽 실선 밖(절반 1~10cm, 절반 10~90cm), 촬영 위치가 몰리는 정지선·장애물 앞 0~4m.
+    #   대회 때 감독관이 차 오른쪽을 따라 걷는다. 붙은 경우·떨어진 경우 둘 다(사용자: 실제 거리 모름)
+    marks = [t.s for t in tr.stops] + [o.s for o in tr.obstacles]
+    for _ in range(int(rng.integers(2, 5)) if marks else 0):
+        for _ in range(20):
+            r = hugging(marks[rng.integers(len(marks))] - rng.uniform(0, 4), -1,
+                        rng.uniform(.01, .10) if rng.random() < .5 else rng.uniform(.10, .90))
+            if r and ok(r[0], .5):
+                people.append(person(*r))
+                break
     scene['people'] = people
+    # [추가 2026-12-13 사용자] 실선 밖 기둥·말뚝 2~5개(좌우 모두, 절반은 실선 바로 밖 1~10cm). 대회장 기둥·가구처럼 실선 옆에 붙은
+    #   물체도 인지부는 격자에 칠하고 판단부는 무시하게. 절반은 촬영 위치가 몰리는 정지선·장애물 앞 0~4m
+    posts = []
+    for _ in range(int(rng.integers(2, 6))):
+        for _ in range(20):
+            s = marks[rng.integers(len(marks))] - rng.uniform(0, 4) if marks and rng.random() < .5 else rng.uniform(0, tr.length)
+            side, edge = rng.choice([-1, 1]), (rng.uniform(.01, .10) if rng.random() < .5 else rng.uniform(.10, 1.0))
+            round_, r = bool(rng.random() < .5), float(rng.uniform(.04, .30))
+            p, h = tr.xy(s, side * (tr.lane_pitch + LINE_HALF + edge + r * (1 if round_ else 1.42)))
+            q = dict(x=float(p[0]), y=float(p[1]), yaw=float(h + rng.uniform(-.3, .3)), r=r, round=round_,
+                     h=float(rng.uniform(.4, 2.5)), color=rng.uniform(.05, .95, 3).tolist())
+            if (np.abs(tr.project(post_poly(q))[1]) > tr.lane_pitch + LINE_HALF).all() and ok(p, .4) and \
+                    all(np.hypot(p[0] - o['x'], p[1] - o['y']) > .3 + o['r'] + r for o in posts):
+                posts.append(q)
+                break
+    scene['posts'] = posts
     return scene
+
+
+# ■ 역할: 기둥 하나의 바닥 모양(월드 다각형). 둥근 기둥은 12각형, 네모 기둥은 한 변 2r인 사각형. 정답(labels.py)과 배치 검사가 같이 쓴다.
+def post_poly(q):
+    if q['round']:
+        a = np.arange(12) * np.pi / 6
+        return np.c_[q['x'] + q['r'] * np.cos(a), q['y'] + q['r'] * np.sin(a)]
+    c, s = np.cos(q['yaw']), np.sin(q['yaw'])
+    loc = q['r'] * np.array([[1, 1], [-1, 1], [-1, -1], [1, -1]])
+    return np.c_[q['x'] + loc[:, 0] * c - loc[:, 1] * s, q['y'] + loc[:, 0] * s + loc[:, 1] * c]
+
+
+LEG_R, LEG_Y, LINE_HALF = .065, .10, .025
+# ↑ 사람 다리 반지름·몸 중심에서 다리까지(person_parts와 같은 값), 실선 반폭(m)
 
 
 # ■ 역할: 사람 한 명의 치수(몸 기준): 다리 2개(원기둥)·몸통·팔·머리. 정답(labels.py)과 Gazebo 모델이 같은 값을 쓴다.
@@ -136,9 +206,30 @@ def person_parts(p):
 TRACKS = {}
 
 
+TRACK_DIR = os.path.expanduser('~/.cache/cle53_tracks')
+# ↑ [추가 2026-12-13] 어려운 맵 장면 트랙 저장 폴더(장면 하나 약 7초, 학습 시작 때 728장면이 25분 걸렸다)
+
+
 def cached_track(scene):
     if scene['seed'] not in TRACKS:
-        TRACKS[scene['seed']] = scene_track(scene)
+        if 'hard' not in scene:
+            TRACKS[scene['seed']] = scene_track(scene)
+            # ↑ 공식 트랙 장면은 바로 만들어진다(저장 안 함)
+        else:
+            key = hashlib.sha1(json.dumps(scene, sort_keys=True).encode()).hexdigest()
+            # ↑ 장면 내용 전체가 열쇠: 장면이나 생성 설정이 바뀌면 다른 파일이 되어 다시 만든다
+            path = os.path.join(TRACK_DIR, f"{scene['seed']}_{key[:16]}.pkl")
+            try:
+                with open(path, 'rb') as f:
+                    TRACKS[scene['seed']] = pickle.load(f)
+            except (OSError, EOFError, pickle.UnpicklingError):
+                TRACKS[scene['seed']] = tr = scene_track(scene)
+                os.makedirs(TRACK_DIR, exist_ok=True)
+                tmp = f'{path}.{os.getpid()}'
+                with open(tmp, 'wb') as f:
+                    pickle.dump(tr, f)
+                os.replace(tmp, path)
+                # ↑ 다 쓴 뒤 이름을 바꿔, 동시에 읽는 쪽이 반쯤 쓴 파일을 보지 않게
     return TRACKS[scene['seed']]
 
 
@@ -302,50 +393,62 @@ def _obstacle(k, o):
 
 # ■ 역할: 신호등 구조물 하나를 Gazebo 부품으로 만든다(기둥 2개, 가로대, 등 상자, 빨강·노랑·초록 등).
 #   장면의 신호 상태와 같은 색의 등만 밝게 켠다.
-def _gantry(k, t):
-    # ↑ k=신호등 번호(이름용), t=그 정지선의 신호등 정보 표.
-    """신호등: 기둥 2개 + 가로대 + 등 3개. 등은 다가오는 차 쪽(-x)을 본다"""
-    gray, z = (.78, .78, .80), t['z']
-    # ↑ 기둥·가로대 색(밝은 회색)과 신호등 높이 z(m)를 꺼낸다.
-    b = ''
-    # ↑ 신호등 부품 XML을 이어 붙일 빈 글자를 준비한다.
-    for i, y in enumerate((-1.15, 1.15)):
-        # ↑ 좌우 기둥 2개의 옆 위치(중앙에서 ±1.15m)를 하나씩 꺼낸다.
-        b += _visual(f'post{i}', _box(.06, .06, z + .25), gray, f'0 {y} {(z + .25) / 2:.3f} 0 0 0')
-        # ↑ 가로·세로 6cm, 높이 z+0.25m의 기둥을 만든다. 중심 높이를 그 절반으로 해서 바닥에 서게 한다.
-    b += _visual('bar', _box(.05, 2.3, .05), gray, f'0 0 {z + .23:.3f} 0 0 0')
-    # ↑ 가로대: 폭 2.3m 막대(굵기 5cm)를 높이 z+0.23m에 얹어 두 기둥을 잇는다.
-    b += _visual('housing', _box(.1, .36, .12), (.05, .05, .05), f'0 0 {z:.3f} 0 0 0')
-    # ↑ 등 3개가 들어가는 어두운 상자(두께 10cm, 폭 36cm, 높이 12cm)를 높이 z에 놓는다.
+def _gantry(n, t):
+    """신호등: 트러스 기둥 2개 + 트러스 가로대 + 상자 + 등 3개(원통 챙). 등은 다가오는 차 쪽(-x)을 본다
+    [바꿈 2026-12-13 사용자: 실 대회 신호등과 비슷하게] 주최측 사진(~/cle53_data/real_light): 기둥·가로대는 은색 알루미늄 트러스
+    (가는 관 두 줄 + 지그재그 대각선), 가로대는 상자 높이로 상자 뒤를 지남, 등마다 앞으로 튀어나온 원통 챙.
+    전에는 회색 각진 상자 기둥·가로대와 판 챙이었다. 모양만(시각), 위치·크기·등 자리(정답 labels)는 그대로"""
+    z, k = t['z'], t.get('size', 1.0)
+    silver, R, W = (.80, .80, .83), .012, .10                 # 트러스 관 색·반지름(m), 트러스 폭(두 관 사이, m). 사진 눈대중(실측 아님)
+    b, ytop = '', z + .06 * k
+
+    def tube(name, p0, p1, x=.08):
+        """y-z 평면의 관 하나((y, z) 두 점 사이, 차에서 볼 때 보이는 면). x = 상자 뒤 거리"""
+        dy, dz = p1[0] - p0[0], p1[1] - p0[1]
+        L = float(np.hypot(dy, dz))
+        return _visual(name, f'<cylinder><radius>{R}</radius><length>{L:.4f}</length></cylinder>', silver,
+                       f'{x} {(p0[0] + p1[0]) / 2:.4f} {(p0[1] + p1[1]) / 2:.4f} {np.arctan2(-dy, dz):.4f} 0 0')
+
+    for i, yc in enumerate((-1.15, 1.15)):                    # 기둥: 세로 관 두 줄(차에서 볼 때 폭 W) + 지그재그
+        ya, yb = yc - W / 2, yc + W / 2
+        b += tube(f'post{i}a', (ya, 0), (ya, ytop)) + tube(f'post{i}b', (yb, 0), (yb, ytop))
+        zs = np.linspace(0, ytop, max(2, int(ytop / W) + 1))
+        for j in range(len(zs) - 1):
+            b += tube(f'post{i}d{j}', (ya, zs[j]) if j % 2 == 0 else (yb, zs[j]), (yb, zs[j + 1]) if j % 2 == 0 else (ya, zs[j + 1]))
+    za, zb = z - W / 2, z + W / 2                              # 가로대: 상자 높이 위아래 관 두 줄 + 지그재그
+    b += tube('bar_a', (-1.15, za), (1.15, za)) + tube('bar_b', (-1.15, zb), (1.15, zb))
+    ys = np.linspace(-1.15, 1.15, int(2.3 / W) + 1)
+    for j in range(len(ys) - 1):
+        b += tube(f'bar_d{j}', (ys[j], za if j % 2 == 0 else zb), (ys[j + 1], zb if j % 2 == 0 else za))
+    b += _visual('housing', _box(.1, .36 * k, .12 * k), (.05, .05, .05), f'0 0 {z:.3f} 0 0 0')
     for i, name in enumerate(('red', 'yellow', 'green')):
-        # ↑ 빨강·노랑·초록 등을 차례로 만든다.
         on = name == t['state']
-        # ↑ 이 등이 지금 켜져야 하는 색인지(장면의 신호 상태와 같은지) 참/거짓으로 정한다.
-        y = lamp_y(name, t['flip'])
-        # ↑ 이 등의 좌우 위치를 구한다(flip이면 좌우가 뒤집힘).
-        b += _visual(f'lamp_{name}', '<cylinder><radius>.04</radius><length>.005</length></cylinder>',
-        # ↑ 등 도형: 반지름 4cm, 두께 5mm의 얇은 원판. 이름은 lamp_색이름.
+        y = lamp_y(name, t)
+        b += _visual(f'lamp_{name}', f'<cylinder><radius>{.052 * k:.4f}</radius><length>.005</length></cylinder>',
                      np.array(LAMP[name]) * (1 if on else .15), f'-.051 {y} {z:.3f} 0 1.5708 0', glow=on)
-                     # ↑ 켜진 등은 원래 색, 꺼진 등은 15% 밝기로 어둡게(0.15는 임의로 정한 값). 위치는 상자 앞면(-x쪽 5.1cm).
-                     # ↑ 1.5708(90°) 회전으로 원판이 차를 향하게 하고, 켜진 등만 발광한다.
-        # [수정 2026-12-10] 이유: 대회장 사진의 신호등은 등마다 검은 챙(햇빛 가리개)이 있는데 시뮬에는 없었다 → 챙을 추가함
-        b += _visual(f'hood_{name}', _box(.08, .10, .006), (.03, .03, .03), f'-.09 {y} {z + .052:.3f} 0 0 0')
-        # ↑ 등 바로 위에 앞으로 8cm 튀어나온 얇고 검은 판(지붕)을 단다. 이름은 hood_색이름.
-        for side in (-1, 1):
-            # ↑ 등의 왼쪽(-1)과 오른쪽(+1)을 한 번씩 처리한다.
-            b += _visual(f'hood_{name}{side}', _box(.05, .004, .05), (.03, .03, .03), f'-.075 {y + side * .05:.3f} {z + .03:.3f} 0 0 0')
-            # ↑ 등 옆면 위쪽에도 검은 판을 세워, 지붕과 합쳐 챙 모양이 되게 한다.
-    return _link(f'light{k}', f"{t['x']:.4f} {t['y']:.4f} 0 0 0 {t['yaw']:.4f}", b)
+        # [수정 2026-12-13] 주최측 사진에서 등이 상자 높이를 거의 꽉 채운다 → 반지름 4 → 5.2cm(상자 높이의 87%)
+        rh, n_seg = .056 * k, 10                               # 원통 챙: 얇은 판 10조각을 등 둘레에 둥글게(Gazebo 기본 도형에 관이 없어서)
+        for q in range(n_seg):
+            th = 2 * np.pi * q / n_seg
+            b += _visual(f'hood_{name}{q}', _box(.04 * k, 2 * np.pi * rh / n_seg * 1.1, .004), (.03, .03, .03),
+                         f'{-.051 - .02 * k:.4f} {y + rh * np.cos(th):.4f} {z + rh * np.sin(th):.4f} {th + np.pi / 2:.4f} 0 0')
+    return _link(f'light{n}', f"{t['x']:.4f} {t['y']:.4f} 0 0 0 {t['yaw']:.4f}", b)
     # ↑ 신호등의 월드 위치·방향에 위 부품들을 담은 링크를 돌려준다.
 
 
 # ■ 역할: 신호등 안에서 각 색 등의 좌우 위치(m)를 돌려준다. 정답 계산(labels.py)도 이 함수를 같이 쓴다.
-def lamp_y(name, flip):
-    # ↑ name=등 색 이름, flip=좌우 뒤집기 여부.
+def lamp_size(seed, i):
+    """신호등 크기 배율 1.0~2.15. 주최측 사진 역산(2026-12-13): 실물 등 간격 약 0.235m = 시뮬(0.11m)의 약 2.14배.
+    따로 뽑는 난수라 같은 시드의 다른 장면 값(장애물·신호 상태 등)은 바뀌지 않는다"""
+    return float(np.random.default_rng([seed, 31, i]).uniform(1.0, 2.15))
+
+
+def lamp_y(name, t):
+    # ↑ name=등 색 이름, t=신호등 정보 표(flip=좌우 뒤집기, size=크기 배율).
     """등의 좌우 위치(차에서 볼 때 왼쪽 +). flip=False면 왼쪽부터 빨·노·초"""
-    y = {'red': .11, 'yellow': 0.0, 'green': -.11}[name]
+    y = {'red': .11, 'yellow': 0.0, 'green': -.11}[name] * t.get('size', 1.0)
     # ↑ 색 이름으로 기본 좌우 위치(m)를 찾는다: 빨강 +0.11(왼쪽), 노랑 0, 초록 -0.11(오른쪽). 이름→값 표(dict)에서 찾는다.
-    return -y if flip else y
+    return -y if t['flip'] else y
     # ↑ flip이 True면 부호를 바꿔 좌우를 뒤집어 돌려주고, 아니면 그대로 돌려준다.
 
 
@@ -373,6 +476,11 @@ def scene_sdf(scene, name='scene'):
                           # ↑ 선 모양: 진행 방향 6cm × 두 차로 폭(2×차로 간격) × 두께 2mm, 거의 흰색, 그림자 없음.
     for k, p in enumerate(scene.get('people', [])):
         body += _person(k, p)
+    for k, q in enumerate(scene.get('posts', [])):                           # 실선 밖 기둥(2026-12-13)
+        g = f"<cylinder><radius>{q['r']:.3f}</radius><length>{q['h']:.3f}</length></cylinder>" if q['round'] else _box(2 * q['r'], 2 * q['r'], q['h'])
+        pose = f"0 0 {q['h'] / 2:.3f} 0 0 0"
+        body += _link(f'post{k}', f"{q['x']:.4f} {q['y']:.4f} 0 0 0 {q['yaw']:.4f}",
+                      f'<collision name="c"><pose>{pose}</pose><geometry>{g}</geometry></collision>' + _visual('v', g, q['color'], pose))
     return f'<sdf version="1.6"><model name="{name}"><static>true</static>{body}</model></sdf>'
 
 
@@ -393,3 +501,13 @@ def _person(k, p):
     b += _visual('head', f"<sphere><radius>{d['head_r']:.3f}</radius></sphere>", p['skin'], f"0 0 {d['head_z']:.3f} 0 0 0")
     return _link(f'person{k}', f"{p['x']:.4f} {p['y']:.4f} 0 0 0 {p['yaw']:.4f}", b)
     # ↑ 모든 부품을 고정물(static)인 model 태그로 감싼 SDF 글자를 돌려준다. SDF는 Gazebo가 읽는 설명서 형식이다.
+
+
+# ■ 역할: [추가 2026-12-13] Gazebo 합친 시험용 월드: 월드의 옛 신호등(tl_*: 작음·챙 없음, 그물이 본 적 없는 모양)을 지우고
+#   학습 사진과 같은 신호등(_gantry)을 같은 자리에 놓는다. 크기는 주최측 사진 역산값(2.14배), 상태는 고정(심판 gz_judge도 신호 없음으로 봄).
+#   옛 신호등으로는 초록을 빨강으로 읽었다(docs/mission1/추적/인지_신호_gazebo)
+def test_world(xml, state='green', size=2.14):
+    import re
+    xml = re.sub(r'<model name="tl_.*?</model>', '', xml, flags=re.S)
+    t = dict(x=-1.85, y=6.07, z=0.85, yaw=np.pi, flip=False, state=state, size=size)   # 월드 tl_housing 자리, 차에서 볼 때 빨강이 왼쪽(주최측 사진과 같음)
+    return xml.replace('</world>', f'<model name="test_light"><static>true</static>{_gantry(0, t)}</model></world>')
