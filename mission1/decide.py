@@ -369,11 +369,45 @@ BACK_AFTER = 2
 SCORE_KEYS = ('lag', 'eval', 'spot', 'robust')
 
 
+# [추가 2026-12-15 사용자] BACK_ROBUST>0이면 새 방식: 되돌리지 않고 최신 그물에서 이어 감(실패 데이터가 쌓여 더 좋아질 수 있게).
+#   크게 나빠졌을 때만(튼튼함이 가장 좋은 것보다 BACK_ROBUST판 넘게, 또는 평가 맵이 BACK_EVAL판 넘게 낮음) 되돌림.
+#   '가장 좋은 판단부'는 회차 작은 평가가 아니라 4회차마다 큰 평가(공식 새 300 + 매우 어려운 맵 500)로 set_best가 정함.
+#   예전 가장 좋은 그물은 지우지 않음: best_r<회차>.pt로 남김(사용자)
+BACK_ROBUST = float(os.environ.get('BACK_ROBUST', '0'))
+BACK_EVAL = float(os.environ.get('BACK_EVAL', '5'))
+
+
+def set_best(out, r, big, log=print):
+    """큰 평가 결과로 가장 좋은 판단부를 회차 r로 정함. big = {'off': 공식 완주율, 'x': 매우 어려운 맵 완주율}"""
+    import shutil
+    src = os.path.join(out, 'models', f'r{r}.pt')
+    shutil.copy(src, os.path.join(out, 'best.pt'))
+    shutil.copy(src, os.path.join(out, f'best_r{r}.pt'))           # 예전 가장 좋은 그물은 지우지 않음
+    path = os.path.join(out, 'best.json')
+    old = json.load(open(path)) if os.path.exists(path) else {}
+    sp = os.path.join(out, 'models', f'r{r}.json')
+    sc = json.load(open(sp)) if os.path.exists(sp) else old.get('score', {})
+    hist = old.get('history', []) + ([dict(round=old['round'], score=old.get('score'), big=old.get('big'))] if 'round' in old else [])
+    json.dump(dict(round=r, score=sc, big=big, worse=0, history=hist), open(path, 'w'))
+    log(f'  가장 좋은 판단부 = 회차 {r}(큰 평가 {big}, 작은 평가 {sc})')
+
+
 def keep_best(out, r, net, sc, log):
     os.makedirs(os.path.join(out, 'models'), exist_ok=True)
     torch.save(net.state_dict(), os.path.join(out, 'models', f'r{r}.pt'))
+    json.dump(sc, open(os.path.join(out, 'models', f'r{r}.json'), 'w'))
     path = os.path.join(out, 'best.json')
     best = json.load(open(path)) if os.path.exists(path) else None
+    if BACK_ROBUST > 0 and best is not None:
+        b = best['score']
+        bad = sc.get('robust', 0) < b.get('robust', 0) - BACK_ROBUST or sc.get('eval', 0) < b.get('eval', 0) - BACK_EVAL
+        if bad:
+            net.load_state_dict(torch.load(os.path.join(out, 'best.pt')))
+            torch.save(net.state_dict(), os.path.join(out, 'model.pt'))     # 다시 켜져도 가장 좋은 그물에서 이어 가게
+            log(f'  크게 나빠짐(가장 좋은 판단부 회차 {best["round"]} {b} 대비 {sc}) → 회차 {best["round"]}로 되돌려 이어 감')
+        else:
+            log(f'  회차 {r} {sc}: 크게 나빠지지 않음 → 이 그물에서 이어 감(가장 좋은 판단부 회차 {best["round"]} {b})')
+        return
     key = lambda d: tuple(d.get(k, 0) for k in SCORE_KEYS)
     if best is None or key(sc) >= key(best['score']):
         best = dict(round=r, score=sc, worse=0)
@@ -508,4 +542,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[1:2] == ['--set-best']:       # python3 -m mission1.decide --set-best <out> <회차> '{"off": 91.3, "x": 31.2}'
+        set_best(sys.argv[2], int(sys.argv[3]), json.loads(sys.argv[4]))
+    else:
+        main()
