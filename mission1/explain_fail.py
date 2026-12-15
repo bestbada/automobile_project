@@ -55,7 +55,7 @@ def make(seed, variant):
 
 def load(pt):
     sd = torch.load(pt, map_location='cpu')
-    net = D.Net(sd['mlp.0.weight'].shape[1] - D.FEAT); net.load_state_dict(sd); net.eval()
+    net = D.load_net(sd)
     return net
 
 

@@ -76,10 +76,56 @@ class Net(nn.Module):
         return self.mlp(torch.cat([self.cnn(bev.float()), vec], 1))
 
 
+# ■ [추가 2026-12-16 사용자 'G로 가자'] 판단부 큰 그물 G: 잔차 블록 + 23×25 지도(칸 20cm, 지금 그물의 4×4 평균은 칸 약 1.1m라 cm 거리가 뭉개짐 의심).
+#   GroupNorm = 나중 PPO에서 주행·갱신 통계가 달라도 같게 동작. 실차(3060 Ti, 전방·후방 인지와 같은 GPU) 판단 한 걸음 p99 약 10ms(기준 20ms)
+#   측정: docs/mission1/추적/판단부_구조/. 고르기: DECIDE_ARCH=G(새로 만들 때만), 불러올 때는 load_net이 저장된 그물에서 알아봄
+def _cgr(i, o, k=3, s=1):
+    return [nn.Conv2d(i, o, k, s, k // 2, bias=False), nn.GroupNorm(8, o), nn.ReLU(inplace=True)]
+
+
+class _Res(nn.Module):
+    def __init__(self, i, o, st):
+        super().__init__()
+        self.a = nn.Sequential(*_cgr(i, o, 3, st), nn.Conv2d(o, o, 3, 1, 1, bias=False), nn.GroupNorm(8, o))
+        self.sc = None if (i == o and st == 1) else nn.Sequential(nn.Conv2d(i, o, 1, st, bias=False), nn.GroupNorm(8, o))
+
+    def forward(self, x):
+        return torch.relu(self.a(x) + (x if self.sc is None else self.sc(x)))
+
+
+class NetG(nn.Module):
+    FEAT = 24 * 23 * 25                           # 180×200 → 90×100 → 45×50 → 23×25, 24장
+
+    def __init__(self, n_vec):
+        super().__init__()
+        self.cnn = nn.Sequential(*_cgr(5, 48, 5, 2), _Res(48, 96, 2), _Res(96, 96, 1), _Res(96, 192, 2), _Res(192, 192, 1),
+                                 _Res(192, 256, 1), *_cgr(256, 24, 1), nn.Flatten())
+        self.mlp = nn.Sequential(nn.Linear(self.FEAT + n_vec, 1024), nn.ReLU(), nn.Linear(1024, 512), nn.ReLU(), nn.Linear(512, 12))
+
+    def forward(self, bev, vec):
+        return self.mlp(torch.cat([self.cnn(bev.float()), vec], 1))
+
+
+ARCH = os.environ.get('DECIDE_ARCH', 'base')
+
+
+def make_net(n_vec):
+    return NetG(n_vec) if ARCH == 'G' else Net(n_vec)
+
+
+def load_net(sd):
+    """저장된 판단부 그물(state_dict)을 구조에 맞게 만들어 불러온다(G는 첫 conv가 48장)"""
+    k = NetG if sd['cnn.0.weight'].shape[0] == 48 else Net
+    net = k(sd['mlp.0.weight'].shape[1] - (NetG.FEAT if k is NetG else FEAT))
+    net.load_state_dict(sd)
+    return net.eval()
+
+
 def decide_step(net, src, vec):
     """그물 하나로 한 걸음 판단(격자를 그려 넣는다)"""
     with torch.no_grad():
-        return to_decision(net(torch.from_numpy(render(src)[None]), torch.tensor(vec[None]))[0].numpy())
+        dev = next(net.parameters()).device             # [2026-12-16] 큰 그물 G는 실차에서 GPU로(CPU면 p99 20ms 넘음)
+        return to_decision(net(torch.from_numpy(render(src)[None]).to(dev), torch.tensor(vec[None]).to(dev))[0].cpu().numpy())
 
 
 # ■ 역할: 그물 출력 한 줄을 판단 출력 양식으로 바꾼다.
@@ -181,9 +227,7 @@ def rollout(args):
     rng = np.random.default_rng([seed, 5])
     net = None
     if state_dict is not None:
-        net = Net(state_dict['mlp.0.weight'].shape[1] - FEAT)         # 입력 크기는 저장된 그물에서 읽는다
-        net.load_state_dict(state_dict)
-        net.eval()
+        net = load_net(state_dict)                     # 구조·입력 크기는 저장된 그물에서 읽는다
     env = Mission1Env()
     if variant in ('spot', 'spot2d'):                  # [추가 2026-12-13 사용자] Gazebo 실패 지점 앞에서 시작해 그 구간만(mission1/fail_spot.py)
         import mission1.fail_spot as fail_spot
@@ -256,7 +300,7 @@ def official_lag(args):
     from mission1.judge import clearance
     layout, seed, state_dict = args
     torch.set_num_threads(1)
-    net = Net(state_dict['mlp.0.weight'].shape[1] - FEAT); net.load_state_dict(state_dict); net.eval()
+    net = load_net(state_dict)
     tr = official_track(layout)
     tr.stops = [StopLine(t.s, t.kind, t.zone_len, t.crosswalk_len, ('red', 'green'), 5.0) if t.kind == 'light' else t for t in tr.stops]
     env = Mission1Env(); obs, _ = env.reset(seed, tr)
@@ -342,7 +386,7 @@ def train_device():
         time.sleep(30)
 
 
-def train(net, data, epochs, log, dup=None):
+def train(net, data, epochs, log, dup=None, after_epoch=None):
     # data = 회차별 (칸 번호 flat, 걸음별 개수 n, 숫자, 정답). GPU가 있으면 GPU로 배운다(격자가 커져 CPU로는 회차당 몇 시간)
     dev = train_device()
     ds = Steps(data, dots=dev == 'cuda')
@@ -368,6 +412,8 @@ def train(net, data, epochs, log, dup=None):
             tot += loss.item() * len(y)
         if True:                                         # [바꿈 2026-12-13 사용자] 5에폭마다 → 매 에폭, 시각과 함께(진행 보기 창 ~/cle53_data/progress.py)
             log(f'  에폭 {ep + 1}/{epochs} {time.strftime("%H:%M:%S")} 손실 {tot / len(idx):.4f} ({n}개{"" if dup is None else f", 회차 {dup[0]}부터 {dup[1]}배"})')
+        if after_epoch:
+            after_epoch(ep)
     net.to('cpu')
 
 
@@ -453,8 +499,7 @@ def main():
     net, data, start = None, [], 0
     if resume:
         sd = torch.load(os.path.join(out, 'model.pt'))
-        net = Net(sd['mlp.0.weight'].shape[1] - FEAT)
-        net.load_state_dict(sd)
+        net = load_net(sd).train()
         while os.path.exists(os.path.join(out, f'round{start}.npz')):
             data.append(load_round(out, start))
             start += 1
@@ -521,7 +566,7 @@ def main():
             log(f'회차 {r}(정답 운전 비율 {beta}{", 어려운 맵" if HARD else ""}{"" if KICK else ", 확 꺾기 끔"}, 차선 밖 물체 {os.environ.get("CLUTTER", "1")}): 맵 {n_map}개, {len(y)}개 모음, 주행 결과 {dict(collections.Counter(x[3] for x in res))}, 실패 맵 다시 {len(again)}개')
             res = None                                        # 맵별 조각을 놓아 메모리를 비운다
             if net is None:
-                net = Net(v.shape[1])
+                net = make_net(v.shape[1])
             net.train()
             # 회차당 에폭 15→10(2026-12-12 사용자: 3배 뽑기로 한 회차가 1시간 넘게 걸림)
             dupf = os.path.join(out, 'oversample.txt')                # 있으면 '회차 배수'(예: 23 3). 자동 스크립트 밖에서 켜고 끈다
@@ -557,7 +602,33 @@ def main():
             keep_best(out, r, net, sc, log)
 
 
+def fresh(out, epochs):
+    """[추가 2026-12-16 사용자] 새 구조(DECIDE_ARCH)를 지금까지 모은 회차 데이터 전부로 처음부터 학습. 에폭마다 model.pt에 저장(언제 멈춰도 이어 쓸 수 있게).
+    옛 model.pt는 미리 따로 보관할 것(이 함수는 덮어씀)"""
+    f = open(os.path.join(out, 'log.txt'), 'a', buffering=1)
+
+    def log(s):
+        print(s, flush=True)
+        f.write(s + '\n')
+
+    data, r = [], 0
+    while os.path.exists(os.path.join(out, f'round{r}.npz')):
+        data.append(load_round(out, r))
+        r += 1
+    net = make_net(data[0][2].shape[1]).train()
+    log(f'처음부터 학습(구조 {ARCH}, 파라미터 {sum(p.numel() for p in net.parameters()) / 1e6:.1f}M): 회차 {r}개 데이터 {sum(len(d[2]) for d in data)}개, {epochs}에폭')
+
+    def save(ep):
+        torch.save(net.state_dict(), os.path.join(out, 'model.pt.tmp'))
+        os.replace(os.path.join(out, 'model.pt.tmp'), os.path.join(out, 'model.pt'))
+        torch.save(net.state_dict(), os.path.join(out, 'models', f'fresh{ARCH}_e{ep + 1}.pt'))
+    train(net, data, epochs, log, after_epoch=save)
+
+
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['--fresh']:            # DECIDE_ARCH=G python3 -m mission1.decide --fresh <out> <에폭>
+        fresh(sys.argv[2], int(sys.argv[3]))
+        sys.exit()
     if sys.argv[1:2] == ['--set-best']:       # python3 -m mission1.decide --set-best <out> <회차> '{"off": 91.3, "x": 31.2}'
         set_best(sys.argv[2], int(sys.argv[3]), json.loads(sys.argv[4]))
     else:

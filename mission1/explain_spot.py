@@ -18,7 +18,7 @@ import torch
 
 from common.interfaces import PATH_X
 from mission1.bev import CHANNELS, render
-from mission1.decide import FEAT, Net, features, to_decision
+from mission1.decide import FEAT, Net, load_net, features, to_decision
 from mission1.env import Mission1Env
 import mission1.fail_spot as fail_spot
 
@@ -33,7 +33,7 @@ I1M = int(np.argmin(np.abs(np.asarray(PATH_X) - 1.0)))          # 경로 10점 �
 def run(args):
     pt, layout, k, abl = args
     torch.set_num_threads(1)
-    sd = torch.load(pt, map_location='cpu'); net = Net(sd['mlp.0.weight'].shape[1] - FEAT); net.load_state_dict(sd); net.eval()
+    sd = torch.load(pt, map_location='cpu'); net = load_net(sd)
     spots = [s for s in fail_spot.load() if s['layout'] == layout]
     tr, st0, sp = fail_spot.start(np.random.default_rng([k, 9]), spots)
     env = Mission1Env(); obs, _ = env.reset(9500 + k, tr, start=st0)
@@ -108,7 +108,7 @@ def scene(pt, layout, k, abls, out):
     import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
     from mission1.bev import BEV_X, BEV_Y
     plt.rcParams['font.family'] = ['Noto Sans CJK JP', 'DejaVu Sans']
-    sd = torch.load(pt, map_location='cpu'); net = Net(sd['mlp.0.weight'].shape[1] - FEAT); net.load_state_dict(sd); net.eval()
+    sd = torch.load(pt, map_location='cpu'); net = load_net(sd)
     spots = [s for s in fail_spot.load() if s['layout'] == layout]
     runs = {}
     for a in ['원래'] + abls:

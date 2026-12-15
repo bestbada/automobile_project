@@ -68,3 +68,17 @@ def test_yawkick_flag(monkeypatch):
     monkeypatch.setattr(d, 'YAWKICK', False)
     c = d.rollout((9000, 1.0, None, 2))
     assert len(a[2]) == len(c[2]) and np.allclose(a[2], c[2])      # 끄면 그대로(난수 순서도 안 바뀜)
+
+
+def test_net_g_load_roundtrip():
+    # [2026-12-16] 큰 그물 G: 출력 모양, 저장 → load_net이 구조를 알아보고 같은 출력
+    import torch
+    from mission1.decide import Net, NetG, load_net
+    torch.manual_seed(0)
+    g, v = torch.rand(2, 5, 180, 200), torch.rand(2, 25)
+    for k in (Net, NetG):
+        net = k(25).eval()
+        y = net(g, v)
+        assert y.shape == (2, 12)
+        net2 = load_net(net.state_dict())
+        assert type(net2) is k and torch.allclose(net2(g, v), y)

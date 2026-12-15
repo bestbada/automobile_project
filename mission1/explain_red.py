@@ -19,7 +19,7 @@ import mission1.judge as judge
 from common.interfaces import RED, STOP, DecisionOutput, PerceptionOutput
 from maps.trackgen import make_track
 from mission1.bev import render
-from mission1.decide import FEAT, V_MAX, Net, features, to_decision
+from mission1.decide import FEAT, V_MAX, Net, load_net, features, to_decision
 from mission1.env import Mission1Env
 
 # 숫자 입력 25개 순서(decide.features와 같아야 함)
@@ -32,9 +32,7 @@ MAP0 = 7000                       # 학습 회차 맵과 겹치지 않게 따로
 
 def load(path):
     sd = torch.load(path, map_location='cpu')
-    net = Net(sd['mlp.0.weight'].shape[1] - FEAT)
-    net.load_state_dict(sd)
-    return net.eval()
+    return load_net(sd)
 
 
 def drive(args):

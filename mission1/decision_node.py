@@ -21,7 +21,7 @@ from common.interfaces import DecisionOutput, PerceptionOutput
 from common.vehicle import base_params
 from interfaces_pkg.msg import MotionCommand
 from mission1.bev import CHANNELS
-from mission1.decide import FEAT, Net, decide_step, features
+from mission1.decide import FEAT, Net, load_net, decide_step, features
 from mission1.memory import Memory
 from mission1.key_gate import KeyGate
 
@@ -30,9 +30,9 @@ class DecisionNode(Node):
     def __init__(self, pt):
         super().__init__('mission1_decision')
         sd = torch.load(pt, map_location='cpu')
-        self.net = Net(sd['mlp.0.weight'].shape[1] - FEAT)
-        self.net.load_state_dict(sd)
-        self.net.eval()
+        self.net = load_net(sd)
+        if torch.cuda.is_available():                  # [2026-12-16] 큰 그물(G)은 GPU로 판단(CPU면 p99 20ms 넘음), 작은 그물도 GPU가 같거나 빠름
+            self.net.to('cuda')
         self.ctrl = Controller(CFG['vehicle'], CFG['controller'], base_params(False), CFG['dt'])   # env.py와 같은 기본값
         self.mem, self.last, self.seen = Memory(), DecisionOutput(), None
         self.create_subscription(Float32MultiArray, 'mission1/perception',
