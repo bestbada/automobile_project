@@ -3,7 +3,7 @@ import os
 
 import numpy as np
 
-from common.interfaces import CELL, GRID_SHAPE, GRID_X, GRID_Y, LANE_X, NONE, PerceptionOutput
+from common.interfaces import CELL, GREEN, GRID_SHAPE, GRID_X, GRID_Y, LANE_X, NONE, RED, PerceptionOutput
 from common.config import CFG, load
 from mission1.bev import BEV_X, BEV_Y, cells, filter_hits
 
@@ -101,7 +101,7 @@ def visible(dist, h=P['obstacle_height']):
 REAL_ERR = False
 ERR = dict(lane_p=0.004, lane_dur=(0.3, 1.5), lane_shift=(0.05, 0.12), lane_drop=0.4,   # 선 한 줄: 걸음당 시작 확률, 이어지는 초, 밀림(m), 그중 아예 안 보임 비율
            obs_p=0.005, obs_dur=(0.2, 0.8),                                            # 장애물 새로 못 봄(기억한 점은 남음)
-           light_p=0.3, light_extra=(0.3, 1.0),                                        # 신호 바뀜을 더 늦게 앎(확률, 더 늦는 초)
+           light_p=0.3, light_extra=(0.3, 1.5),                                        # 신호 바뀜을 더 늦게 앎(확률, 더 늦는 초)
            conf_sd=0.2, conf_rand=0.1)                                                 # 차선 신뢰도 흔들기(잡음 표준편차, 아예 무작위 값 비율)
 
 
@@ -114,6 +114,34 @@ class FakePerception:
         self.light = [NONE, NONE, 0.0]   # 내보내는 값, 바뀔 값, 바뀔 시각
         self.clutter, self.walker = make_clutter(track, rng) if noise else ([], None)   # 차선 밖 물체(판단부는 무시해야 함)
         self.err, self.bursts = bool(noise) and REAL_ERR, {}
+        self.lamps = {}
+        if self.err:
+            # [추가 2026-12-13 사용자] 신호등 자리: 촬영 장면(scene.py)과 같은 무작위 규칙. 정지선 뒤 1.2~2.0m 도로 위, 높이 0.70~1.05m,
+            #   크기 1.0~2.15배, 불 순서 좌우 뒤집기 50%. 켜진 등이 카메라 화면 안일 때만 신호를 안다(Gazebo에서 빨강을 정지선 2m 앞에서야 봄,
+            #   docs/mission1/추적/신호_2m앞에서봄/)
+            for st in track.stops:
+                if st.kind == 'light':
+                    back, z, size, flip = rng.uniform(1.2, 2.0), rng.uniform(.70, 1.05), rng.uniform(1.0, 2.15), rng.random() < .5
+                    (p, h) = track.xy(st.s + back, 0.0)
+                    nor = np.array([-np.sin(h), np.cos(h)])          # 다가오는 차에서 볼 때 왼쪽
+                    self.lamps[st.s] = {c: (p + nor * y * size * (-1 if flip else 1), z) for c, y in ((RED, .11), (GREEN, -.11))}
+
+    # ■ 역할: 켜진 등(색 c)이 전방 카메라 화면 안인가. 등 중심이 화각(가로·세로) 안, 등 반지름만큼 여유
+    def lamp_seen(self, state, nxt_d, c):
+        if not self.lamps:
+            return True
+        (s0,), _ = self.tr.project(state.to_world([[FRONT, 0.0]]))
+        key = min(self.lamps, key=lambda q: abs((q - s0) % self.tr.length - nxt_d))   # 남은 거리가 맞는 정지선
+        if c not in self.lamps[key]:
+            return True
+        (x, y), z = state.to_body(self.lamps[key][c][0][None])[0], self.lamps[key][c][1]
+        cam = P['camera']
+        cy, sy, cp, sp = np.cos(cam['yaw']), np.sin(cam['yaw']), np.cos(cam['pitch']), np.sin(cam['pitch'])
+        fwd, left, up = cy * (x - cam['x']) + sy * y, cy * y - sy * (x - cam['x']), z - cam['z']
+        depth, v = fwd * cp - up * sp, up * cp + fwd * sp            # 카메라는 pitch만큼 아래를 본다
+        r = .04                                                      # 등 반지름 쯤(m) [추정]
+        th, tv = np.tan(cam['hfov'] / 2), np.tan(cam['hfov'] / 2) * 9 / 16
+        return depth > 0 and abs(left) + r < depth * th and abs(v) + r < depth * tv
 
     # ■ 역할: 이어지는 인지 실수. 진행 중이면 그 값, 아니면 확률 p로 새로 시작(dur초 동안 make()의 값), 없으면 None
     def burst(self, key, t, p, dur, make):
@@ -209,7 +237,7 @@ class FakePerception:
             out.lane_vis[k], out.lane_y[k] = vis, np.where(vis, ly, 0.0)
             out.lane_type[k] = float((k == 1) != (self.k > 0 and self.rng.random() < n['type_error']))
 
-    def stopline(self, out, nxt, t):
+    def stopline(self, out, nxt, t, state=None):
         """nxt = (정지선까지 거리, 신호) 또는 None"""
         near, far = (v - FRONT for v in P['camera']['floor'])
         true_light = NONE
@@ -224,6 +252,10 @@ class FakePerception:
             out.stopline_dist = d + self.stop[0] + self.stop[1] * max(0.0, near - d)
             if d < P['light_range']:
                 true_light = nxt[1]
+                if d > 1.0 and not self.lamp_seen(state, d, true_light):
+                    # shortcut: 1m 안(정지선 앞에 선 자리)은 화면 밖이어도 보인다고 친다. 무작위 배치의 10%는 선 자리에서 등이 화면 위로 벗어나
+                    #   초록을 영영 못 봐 멈춰 버림. 실차에서도 같은 위험이 있으니 대회장 신호등을 재면 카메라 각도와 함께 다시 볼 것
+                    true_light = self.light[1]                   # 등이 화면 밖: 아직 몰랐으면 없음, 본 적 있으면 그대로(Gazebo 기억 모듈처럼)
         else:
             self.stop = None
         if true_light != self.light[1]:
@@ -285,9 +317,10 @@ class FakePerception:
             fwd, left = cy_ * (x - cam['x']) + sy_ * y, cy_ * y - sy_ * (x - cam['x'])
             depth = fwd * np.cos(cam['pitch']) + cam['z'] * np.sin(cam['pitch'])
             front = (x >= cam['floor'][0]) & (x <= cam['floor'][1]) & (np.abs(left) < depth * np.tan(cam['hfov'] / 2))
-            front &= ~behind(np.array([cam['x'], 0.0]), b, polys)
+            if ch == 4:                                      # [바꿈 2026-12-14 사용자] 차선(1~3)은 장애물에 가려도 그림(인지가 보이는 선으로 가려진 선을 예측), 정지선만 가림
+                front &= ~behind(np.array([cam['x'], 0.0]), b, polys)
             rear = rear_seen(rc['x'] - x, y) & ~behind(np.array([rc['x'], 0.0]), b, polys)
-            # ↑ 전방 카메라(바닥이 보이는 거리·화각 안, 장애물에 안 가림) 또는 후방 카메라에 보이는 점만
+            # ↑ 전방 카메라(바닥이 보이는 거리·화각 안, 정지선은 장애물에 안 가림) 또는 후방 카메라에 보이는 점만
             ok = front | rear
             if self.k:
                 ok &= self.rng.random(len(b)) > n['drop_point']
@@ -306,7 +339,7 @@ class FakePerception:
         out = PerceptionOutput()
         self.lanes(out, state)
         self.rear_lane(out, state)
-        self.stopline(out, nxt, t)
+        self.stopline(out, nxt, t, state)
         out.occ_grid = self.occupancy(state, t)
         self.bev(state, t)
         out.conf[:] = [out.lane_vis.mean(), out.stopline_exists, out.light_state != NONE, 1.0]

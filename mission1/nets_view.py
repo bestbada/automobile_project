@@ -74,7 +74,8 @@ class View(Node):
                                  lambda m: setattr(self, 'p', PerceptionOutput.from_array(m.data)), 1)
         self.create_subscription(Float32MultiArray, 'mission1/decision',
                                  lambda m: setattr(self, 'd', DecisionOutput.from_array(m.data)), 1)
-        for name, x, y in (('perception', 0, 0), ('cameras', 0, SCREEN_H - CAM_H - 60)):
+        # [바꿈 2026-12-13 사용자: 발표 영상] 두 창을 왼쪽 한 줄(폭 480)에 모아 오른쪽 Gazebo 창(~/.gazebo/gui.ini)이 가려지지 않게
+        for name, x, y in (('perception', 0, 0), ('cameras', 0, 420)):
             cv2.namedWindow(name, cv2.WINDOW_AUTOSIZE)
             cv2.moveWindow(name, x, y)
         self.above = False
@@ -106,7 +107,7 @@ class View(Node):
         for k, s in enumerate(txt):
             cv2.putText(g, s, (8, 22 + 22 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
         cv2.imshow('perception', g)
-        cams = np.hstack([self.cam['front'], self.cam['rear']])
+        cams = np.vstack([self.cam['front'], self.cam['rear']])       # 전방 위, 후방 아래(480×540)
         for s, x in (('front', 8), ('rear', CAM_W + 8)):
             cv2.putText(cams, s, (x, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
         cv2.imshow('cameras', cams)
