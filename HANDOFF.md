@@ -25,6 +25,9 @@
   공식 장애물 완주율 96% 아래면 비율 5%p씩 낮춤(최소 5%, `fail_frac`). 실패하면 pipeline에 '[실패 반복 N] [이상]'을 남기고 옛 데이터로 이어 감. 첫 바퀴 = 반복 40(실제 48). 반복은 12-24 05시까지(7일 제한), 다른 지킴이·평가 도우미는 12-24 02시쯤까지.
   자동 절전(90분) 막음: `gnome-session-inhibit --inhibit suspend … sleep 8d`(설정은 안 바꿈, 재부팅하면 다시 켤 것).
   재부팅하면 자동으로 안 켜짐 → 위 '다시 켜는 법'. 도중이던 fail_cycle은 `bash fail_cycle.sh <N> ~/cle53_data/snapshots/decide_bev/r<N>_for_eval.pt`로 따로 켬(decide_loop가 평가 중이 아닐 때).
+- **GPU/CPU 고르기(사용자 12-17)**: 큰 평가(`eval_decide_big.py`, 옛 판 .v2.py)와 원인 분석의 FA·IG(`explain_fail.py`)도 판단부 추론을 GPU로. 스위치는 모두 `DECIDE_INFER=auto|gpu|cpu`(auto = 그물 G면 GPU), 학습은 `DECIDE_DEVICE`. 확인: 33판 기록이 CPU와 똑같음, 평가 1분 6판 → 15판, FA·IG 한 판 29~43초 → 1~2초. 주행 계산(차 움직임·가짜 인지·심판·정답 운전사)은 numpy라 CPU 그대로 → 평가 중 CPU 100%·GPU 20~40%가 정상.
+- **30분 점검(사용자 12-17 05시, 다시 켜 달라고 함)**: 세션 cron이 `~/cle53_data/check30.sh` 실행(이상 없으면 '없음'). 세션이 닫히면 사라짐. 앞의 '10분 점검 켜지 말 것'은 이것으로 바뀜.
+- 사용자(12-17 자러 감): 시험·학습은 Claude가 더 효율적인 쪽으로 판단해 진행.
 - 커밋 승인(사용자 12-17): 15% 적용이 문제없으면 `decide.py`·`fail_round.py`·`expert.yaml`. 실차 측정 목록에 '정지선 거리 오차' 넣음.
 - 보고는 전체(15% 적용·다시 켬까지) 끝난 뒤 한 번에(사용자 12-17).
 - 다음: `loop/r36_*_why/표.md`를 읽고 too_close(62/85)·red_run(17) 원인 정리해 사용자 보고.

@@ -89,9 +89,9 @@ def drive(a):
 
 
 def attribute(net, rec, kind):
-    """Feature Ablation(30걸음) + IG(결정적 순간). 돌려줌: 결정적 순간 번호, FA 표, IG 격자 몫, IG 묶음 몫, 완비성 오차"""
-    G = torch.tensor(np.array([r[0] for r in rec])); V = torch.tensor(np.array([r[1] for r in rec]))
-    E = value(torch.tensor(np.array([r[2] for r in rec])), kind)
+    """그물이 있는 장치(GPU·CPU)에서 계산하고 결과는 numpy로. Feature Ablation(30걸음) + IG(결정적 순간). 돌려줌: 결정적 순간 번호, FA 표, IG 격자 몫, IG 묶음 몫, 완비성 오차"""
+    G, V, E = (torch.tensor(np.array([r[i] for r in rec]), device=next(net.parameters()).device) for i in range(3))
+    E = value(E, kind)
     if kind == 'red_run':
         E = torch.where(E > .5, 5.0, -5.0)
         # ↑ 정답 운전사의 정지는 0/1이라 로짓 ±5로 둔다(그물이 '서라' 쪽으로 얼마나 가야 하나)
@@ -113,7 +113,7 @@ def attribute(net, rec, kind):
         zg, zv = (a * x).requires_grad_(True), (a * v).requires_grad_(True)
         value(net(zg, zv), kind).sum().backward()
         ig_g += zg.grad / STEPS; ig_v += zv.grad / STEPS
-    ig_g, ig_v = (ig_g * x)[0].numpy(), (ig_v * v)[0].numpy()
+    ig_g, ig_v = (ig_g * x)[0].cpu().numpy(), (ig_v * v)[0].cpu().numpy()
     with torch.no_grad():
         total = float(value(net(x, v), kind) - value(net(torch.zeros_like(x), torch.zeros_like(v)), kind))
     err = total - float(ig_g.sum() + ig_v.sum())
@@ -167,13 +167,19 @@ def main():
     rows = []
     sd = torch.load(pt, map_location='cpu')
     with Pool(int(opt.get('procs', 1))) as pool, D.serving(sd) as tok:
+        fast = net if tok is sd else load(pt).cuda()              # [추가 2026-12-17 사용자] FA·IG도 주행 추론과 같은 장치(DECIDE_INFER=auto|gpu|cpu)
         # ↑ Pool을 먼저 만들어(fork) 일꾼에 창구 스레드·CUDA가 안 들어가게. tok = 창구 주소(G·GPU) 또는 sd(CPU, 전과 같음)
         for seed, res, prog, rec, exp in pool.imap_unordered(drive, [(s, pt if tok is sd else tok, variant) for s in fails]):
             same = res == big[seed][1] and abs(prog - big[seed][4]) < .2
             kind = res if res != 'finish' else big[seed][1]
             if res == 'finish' or len(rec) < 2:
                 rows.append(dict(seed=seed, res=res, big=big[seed][1], same=False, expert=exp)); continue
-            k, fa, ig_g, parts, total, err = attribute(net, rec, kind)
+            try:
+                with torch.backends.cudnn.flags(enabled=True, allow_tf32=False):   # CPU와 같은 값이 나오게(decide._infer와 같음)
+                    k, fa, ig_g, parts, total, err = attribute(fast, rec, kind)
+            except torch.cuda.OutOfMemoryError:                      # 판단부 학습과 GPU를 나눠 쓰다 모자라면 그 판만 CPU로
+                torch.cuda.empty_cache()
+                k, fa, ig_g, parts, total, err = attribute(net, rec, kind)
             picture(os.path.join(out, f'{seed}.png'), seed, res, rec, k, fa, ig_g, parts, net, kind)
             rows.append(dict(seed=seed, res=res, big=big[seed][1], same=same, prog=prog, k=k, fa=fa, ig=parts, total=total, err=err, expert=exp))
             print(seed, res, '같음' if same else f'다름(큰 평가 {big[seed][1]})', max(fa, key=fa.get), flush=True)
