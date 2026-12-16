@@ -1,60 +1,60 @@
-# HANDOFF (갱신: 2026-12-16 03:50)
-옛 내용(12-14·12-15 시각별 기록 전부): `docs/mission1/HANDOFF_기록_20261216.md`. 브랜치 `mission1/bev-grid`. 사용자는 한국어, 답 끝에 확인 질문 2개 이상.
+# HANDOFF (갱신: 2026-12-17 05:10)
+옛 내용: `docs/mission1/HANDOFF_기록_20261216.md`(12-14·12-15). 브랜치 `mission1/bev-grid`. 사용자는 한국어, 답 끝에 확인 질문 2개 이상.
+사용자 06:15: "학습만 우선, 토큰이 없어 검토는 나중에" → 10분 점검 cron 끔, 다음 세션에서도 켜지 말 것(사용자 06:25).
 
-## 지금 상태
-- **판단부 G 구조 처음부터 학습 중**(12-16 00:45 시작, 사용자 'G로 가자'): `mission1/decide.py` `NetG`(잔차, 23×25 지도, GroupNorm, 17.3M). 20에폭, 에폭당 약 28분, 끝 10:20쯤.
-  - 명령: `DECIDE_ARCH=G python3 -m mission1.decide --fresh ~/cle53_data/m1_decide_bev 20`(회차 43개 97.8만 개). 에폭마다 `model.pt`·`models/freshG_e<N>.pt`, 로그 `~/cle53_data/m1_decide_G_fresh.out`.
-  - 옛 그물 보관: `models/base_model_before_G_r42.pt`. `load_net`이 저장된 그물 구조를 알아봄(판단 노드·explain_*도).
-- **자동 뒤처리 `~/cle53_data/g_after.sh`**: 10에폭 그물 작은 평가(`g_eval_e10.log`) → 20에폭 끝 작은 평가(`g_eval_e20.log`) → 멈춘 원인 분석(explain_fail) 이어 감 → 모드 decide(지킴이가 --resume으로 G 반복 학습 시작). 20에폭 평가가 옛 그물보다 나빠도 반복은 G로 다시 켬(사용자 03:05). 나쁘면 원인 파악.
-  - 옛 그물 기준(회차 40): 작은 평가 어려운 맵 100·튼튼함 100·지연 6 → 99·90·6. 최종 비교는 작은 평가·지난 실패 344·매우 어려운 맵 500.
-- **지킴이 모드는 pause 유지**: 다른 모드면 지킴이가 옛 판단부를 `--resume`으로 켜서 `model.pt`를 G 학습과 같이 씀. g_after.sh가 끝에 decide로 바꿈. 모드 바꾸기 `~/cle53_data/mode.sh <모드>`.
-- **전방 인지 P9b32 유지**(추가 학습 안 함, 사용자 00:45): 자동 학습(`perc_loop.sh`)은 P10~P12 3번 연속 탈락으로 멈춤. 어려운 맵에서도 성공률 높았음.
-- **후방 인지 R2q 채택 상태**(`rear_adopted.txt`). `rear_cycle.sh`가 R2를 새 조건으로 다시(R2q)·R4 검토 → 채택 → 3% 이하면 멈춤, 아니면 R5까지.
-- **반복 회차 이름 어긋남**(`~/cle53_data/bridge_any2.sh`): 반복의 이름 N = 실제 판단부 회차 − 8(36 ← 44, 40 ← 48 …). best.json·`best_r<N>.pt`의 회차도 반복 이름. 실제 회차는 pipeline의 '[반복] … 실제 회차 m' 줄. 쓴 원본은 `r<m>_as_r<N>.pt`로 이름만 바꿈(지우지 않음).
-- 결과 보고는 사용자에게 11~12시에 한꺼번에(Sonnet이 표·요약 초안 → 메인 검토).
-- 시뮬 라이다 5 → 7.4 Hz는 다음 사진 촬영부터 바꿈(`src/simulation_pkg/models/prius_hybrid_ob2/model1.sdf` lidar `update_rate`, colcon build 뒤 install 쪽 cmp). 바꾼 뒤 Gazebo 검토는 이전과 조건이 달라지니 표에 적을 것.
+## 지금 상태 (12-17 01:55 다시 켬, 먼저 읽을 것)
+사용자 계획(12-16 22:40): **판단부 학습 다시 켜고, 틀린 내용을 모아 원인 파악 → 학습에 다시 반영**. 10분 점검 cron은 켜지 말 것(사용자).
+- 켜 둔 것(`~/cle53_data`, 모두 7일 제한): 판단부 학습 `--resume`(일꾼 4, 실제 45 = G 3회차 주행부터), `mem_guard.v9.sh`, `health.sh`, `decide_loop.sh 36`, `bridge_any2.sh 40 44`(다음 큰 평가 = 실제 48), `best_watch.sh 40`. 모드 decide.
+- 반복 36(= 실제 44, G 2회차): 새 맵 평가 끝(매우 어려운 맵 83.0%, 공식 장애물 100%, 빨간불 99%). 지금 '지난 실패 다시' → explain_fail 원인 분석 → 실패 지점 추가가 자동으로 이어짐. 이 평가 동안 판단부는 멈춤(SIGSTOP)이 정상. 끝나면 pipeline_1214.log에 '회차 36 한 바퀴 끝'.
+- 가장 좋은 판단부를 반복 36으로 바꿈(옛 구조 best_r32.pt는 보관). 옛 best는 구조가 달라 '되돌리기' 때 G 학습이 죽을 수 있었음.
+- 재부팅 뒤 다시 켜는 법: `decide_loop.sh <반복 회차>`(인자로 이어 감, 끝난 판·맵 거르기는 건너뜀, 옛 판 decide_loop.v1.sh), `best_watch.sh <반복 회차>`, `bridge_any2.sh <다음 반복 회차> <마지막 쓴 실제 회차>`, 판단부는 `mode.sh decide`면 지킴이가 켬. stop_after_r44.sh는 다시 켜지 말 것.
+- 사용자 결정(12-17): 빨간불·too_close **동시에** 고침 / 원인이 한쪽으로 몰려 있으면 실패 지점 연습(SPOT2D, 지금 30맵 중 6)을 늘려도 됨 / 컴퓨터는 앞으로 계속 켜 둠.
+- 사용자 승인(12-17): 원인 분석이 제안과 맞으면 바로 적용·회차 경계에서 재시작. 실패 지점 연습 30맵 중 6→9 = G가 틀린 빨간불 4 + G가 틀린 근접·이탈 4 + 옛 그물 실패(710줄) 1. 이유: 지금은 전체에서 무작위라 G 실패가 회차당 1개 미만.
+- 사용자(12-17): G 실패 데이터를 전체 학습 데이터의 **15%** 정도로. 방법(구현함: `mission1/fail_round.py`, 아래 자동 적용): 원인 분석 뒤 G 실패 지점(02:30쯤 158곳, 늘어나는 중)을 한 번에 약 2,000번 달려 약 18만 걸음 모음(한 구간 평균 91걸음, 전체 101.5만) → 한 회차 데이터로 넣음, 그 뒤 회차마다 9곳×4번이면 15% 유지. 복사(가중치)로 채우지 않음(과적합).
+  주의: 흔든 시작 상태에서 정답 운전사도 12번 중 3번 too_close(옛 지점 표본) → 정답 운전사가 실패하는 시작은 빼야 함.
+- 사용자 제안(12-17): 매우 어려운 맵 1000개를 새로(씨앗 300000~) 달려 실패 장면 추가. `~/cle53_data/more_fails.sh`가 반복 36 끝나면 자동 실행(결과 `loop/m1000_*`, 끝나면 pipeline에 '[추가 맵 1000] 끝'). 15% 데이터는 이것까지 합쳐서 한 번에 만듦.
+- 사용자 결정(12-17): 15% 실패 데이터의 종류별 몫 = **측정된 실패 비율 그대로**(빨간불·이탈·근접). 비율은 새 맵 결과(r36_new_extreme 500 + m1000)로 계산(지난 실패 다시는 옛 실패만 고른 것이라 비율 계산에서 뺌, 연습 장면으로는 씀). 걸음 수 기준으로 맞추고 빨간불 3배 복사(dup)는 빼고 셈. 회차마다 하는 9곳도 같은 비율(앞의 '빨간불 4 + 근접·이탈 4'를 대신함).
+  공식 장애물 맵 완주율 **96%까지 허용**, 그 아래면 실패 데이터 비율을 낮춤.
+- 자동 적용(12-17 03:00 켬): `~/cle53_data/apply_fail15.sh`가 '[추가 맵 1000] 끝'을 기다림 → `fail_round list`(fail_spots_G.json) → `fail_round drive`(m1_decide_bev/round_fail0.npz, 15%) → decide_env에 SPOT=3 SPOT2D=9 SPOT_REP=4 SPOTS_2D 넣고 회차 주행 때 판단부 다시 켬. 로그 `fail15.log`, pipeline '[실패 15%]'. 되돌리기: round_fail0*를 옮기고 decide_env.before_fail15로. `decide.py`는 round_fail0을 자동으로 읽음(아직 커밋 안 함).
+- 규정집 v2.2(저장소 루트 pdf): 장애물 충돌·실선 이탈 = 미션 실패(회피 200점), 빨간불 안 멈춤·초록 뒤 5초 안에 출발 못함 = 벌점 50 + 신호등 성공 100 못 받음.
+- 지난 실패 다시(r36_reg): extreme 236/349, offrand 17/19 완주.
+- 큰 평가에 초록불 뒤 출발까지 초 추가(사용자 12-17, `eval_decide_big.py` 결과 줄 6번째 칸, 7번째 칸 = 빨간불 정차 [구역 안, 정지선까지 cm], 옛 판 .v1.py). m1000부터 나옴 = 15% 적용 전 기준값. 2D는 신호 인지 지연 없는 조건.
+- 사용자 승인(12-17): 전체 15% 데이터까지 문제없이 만들어지면 `mission1/decide.py`·`mission1/fail_round.py`를 mission1/bev-grid에 커밋(바꾼 파일만 add).
+- 사용자 결정(12-17): 정지선 목표 **39 → 35cm**(규정: 차체가 정차구역 안, 우리 차 허용 0~46cm, 39cm 목표면 뒤 여유 5cm뿐. 판정은 차체 기준으로 봄). `apply_fail15.sh`가 실패 데이터 만들기 직전 expert.yaml을 0.35로 바꾸고, 판단부 다시 켜기 직전 옛 회차 정답을 `relabel_stop35.py`로 고침(원본 round<r>_y.stop39.npy, 로그 relabel35.log). 확인: 정답 운전사 50판 완주 42→43, 정차 27~38cm(중앙 33.5), 고친 답과 실제 35cm 답 차이 평균 1cm/s. 커밋에 expert.yaml도 넣을 것. stop_hold 0.44는 그대로.
+- **자동 반복(사용자 12-17 05시, 당분간 터미널 못 봄)**: `decide_loop.sh`가 큰 평가 한 바퀴(4회차)마다 `~/cle53_data/fail_cycle.sh <N> <그물>`을 부름 → 새 매우 어려운 맵 1000(씨앗 300000+1800×바퀴) 주행 → 원인 분석 → 실패 데이터 15% 새로(round_fail0 갈아 끼움, 옛것은 `fail_old/`) → 다음 회차 주행 때 판단부 다시 켬. 틀린 맵은 다음 바퀴 '지난 실패 다시'에도 들어감.
+  공식 장애물 완주율 96% 아래면 비율 5%p씩 낮춤(최소 5%, `fail_frac`). 실패하면 pipeline에 '[실패 반복 N] [이상]'을 남기고 옛 데이터로 이어 감. 첫 바퀴 = 반복 40(실제 48). 반복은 12-24 05시까지(7일 제한), 다른 지킴이·평가 도우미는 12-24 02시쯤까지.
+  재부팅하면 자동으로 안 켜짐 → 위 '다시 켜는 법'. 도중이던 fail_cycle은 `bash fail_cycle.sh <N> ~/cle53_data/snapshots/decide_bev/r<N>_for_eval.pt`로 따로 켬(decide_loop가 평가 중이 아닐 때).
+- 커밋 승인(사용자 12-17): 15% 적용이 문제없으면 `decide.py`·`fail_round.py`·`expert.yaml`. 실차 측정 목록에 '정지선 거리 오차' 넣음.
+- 보고는 전체(15% 적용·다시 켬까지) 끝난 뒤 한 번에(사용자 12-17).
+- 다음: `loop/r36_*_why/표.md`를 읽고 too_close(62/85)·red_run(17) 원인 정리해 사용자 보고.
 
-## 정해진 규칙·결정(사용자)
-- 판단부 속도 기준: 실차에서 전방·후방 인지와 같은 GPU로 돌 때 판단 한 걸음 **p99 20ms 이하**(3060 Ti 가정), 인지 초당 8장 유지. PPO로 넘어갈 때 가치 머리·확률 정책을 붙일 수 있게.
-- **판단부는 G로 확정, H는 취소**(학습이 너무 느림).
-- GPU 묶음 추론 `DECIDE_INFER=auto`(G만 GPU). 학습된 G(1에폭)로 cpu·gpu 2D 결과 같음 확인(맵 10개, 걸음당 12.5→2.9ms). 다르게 나오면 `decide_env`에 `DECIDE_INFER=cpu`.
-- 판단부 되돌리기: 최신 그물에서 이어 가고, 크게 나빠질 때만(튼튼함 10판 넘게·평가 맵 5판 넘게 낮음, `BACK_ROBUST=10 BACK_EVAL=5`) 가장 좋은 그물로 되돌림.
-- 가장 좋은 판단부는 4회차마다 큰 평가(공식 새 300 + 매우 어려운 맵 500 완주율 합)로 `best_watch.sh`가 `decide --set-best`로 정함. **옛 best는 지우지 않음**(`m1_decide_bev/best_r<회차>.pt`, best.json history).
-- **빨간불은 학습으로만**: 판단부 출력 뒤 정지 규칙 안 둠(대회 감점). 빨간불 실패 지점은 3배로 뽑음.
-- 매우 어려운 맵(extreme)은 **정답 운전사가 완주한 것만** 학습·평가에 씀. 반복 평가의 새 맵 500 = 그렇게 거른 맵. 학습용 목록 `~/cle53_data/extreme_train.json`.
-- 정답 운전사 정지 감속 `expert.yaml` a_stop은 0.5 유지(실차 측정 결과 여유 있으면 1.0, 이상하게 학습되면 안 됨).
-- 후방 인지 공식 후방 실패율 3% 이하면 후방 학습 멈춤. 채택 기준: 지금 채택 그물보다 낮은 실패율(1%p 안이어도).
-- 인지 노드 카메라 구독 큐 1장(검토 사진 PNG 빠른 압축). 이후 Gazebo 검토는 '새 조건'.
-- 그물 이름엔 늘 '전방 인지/후방 인지/판단부'를 붙임. 인지 그물은 회차마다 백업(`~/cle53_data/snapshots/perc_bev/`), 전전 그물까지 남김.
-- 학습 속도 개선은 묻지 말고 적용(결과가 바뀌는 변경은 제안만). 성능은 `docs/mission1/성능기록/`에 한 줄씩.
-- Gazebo 시험·영상 중엔 판단·인지 학습 둘 다 SIGSTOP, 촬영은 1000장 이상이면 노트북(CLAUDE.md 규칙).
+## 목표
+판단부 G 구조(`mission1/decide.py` `NetG`, 잔차·23×25 지도·GroupNorm·17.3M, 사용자 'G로 가자', H 취소) 처음부터 학습 → 자동 반복 학습(DAgger)으로 이어 감.
 
-## 다음 할 일 (우선순위 순)
-1. G 학습 감시(10분 점검: `~/cle53_data/health.log`·`pipeline_1214.log`). 에폭이 안 늘거나 `[이상]`이면 원인 보고. 멈춘 원인 분석이 이어 가는지, 모드가 decide로 바뀌어 G 반복이 시작되는지 확인.
-2. 10에폭(`freshG_e10.pt`)·20에폭 작은 평가 결과(`g_eval_e10.log`·`g_eval_e20.log`)를 옛 그물과 표로 비교 → 11~12시 보고(Sonnet 초안 → 메인 검토).
-3. G 반복 시작 뒤 `decide_loop.sh`가 4회차마다 큰 평가·`best_watch.sh`·후방 검토를 이어 가는지, 반복의 '실제 회차'·이름 어긋남(N=실제−8) 확인.
-4. 전방 인지는 다음 후보만 보류 중: 새 장면 촬영(노트북) 또는 검토 판 수 늘리기. 매우 어려운 맵 구간을 Gazebo로 만들어 전방 인지 검토(10구간)도 보류(노트북 못 쓰는 동안).
-5. 실차(시험장은 대회 일주일 전만 가능): 측정 목록 `docs/mission1/실차_측정목록.md`(출력 줄이기 제동 `drive_run.py --cut`, 라이다 회전 속도 다시 재기(12-11 7.4 Hz), 실차 인지 초당 장수, 무게·높이 등). 사양·실측 `docs/mission1/mission1_spec.md`.
-6. 실차 카메라 각도 확인: 정지선 앞 0.3m에 섰을 때 신호등이 화면 위로 벗어날 수 있음(대회장 실측 때).
+## 완료한 것
+- G 처음부터 학습 11/20 에폭(06:03, 손실 0.0197). 에폭 약 28분(평가 겹치면 34분).
+- 10에폭 작은 평가(`~/cle53_data/g_eval_e10.log`): 어려운 맵 100/100, 실패 지점 40/40, 튼튼함 93/100(too_close 6·off_road 1), 공식 배치 지연 6/6(가장 좁은 간격 14.4cm).
+  옛 그물 기준(HANDOFF 옛 표기 '100·100·6 → 99·90·6', 두 숫자 뜻 확인 필요).
+- `health.sh` 다시 켬(옛 코드가 G 에폭 28분을 '기록 그대로' 거짓 [이상]으로 냄. 04:31 이전 [이상]은 무시).
 
-## 주요 파일·도구
-- `mission1/decide.py` : 판단부 학습·평가(`NetG`, `--fresh`, `--resume`, `--set-best`). `mission1/explain_fail.py` : 실패 원인 분석(IG·FA + 정답 운전사)
-- `~/cle53_data/decide_loop.sh`·`loop_lib.sh`·`spots_add.py` : 반복(4회차마다 새 맵 평가 → 원인 분석 → 실패 지점 `fail_spots_2d.json`에 더함), 결과 `~/cle53_data/loop/`
-- `~/cle53_data/decide_env` : 판단부 환경 변수(`DECIDE_INFER`, `BACK_ROBUST`, `BACK_EVAL`, `EVAL_PROCS=10`, `EVAL_EVERY=2` 등)
-- `~/cle53_data/mem_guard.v9.sh` : 메모리 지킴이(램 2GB 남김, 3GB 이상 10분이면 늘림, 1.5GB 미만 줄임). `mode.sh` : 모드 바꾸기(perc·decide·both·gazebo·shoot·pause)
-- `~/cle53_data/g_after.sh` : G 학습 뒤 자동 처리(작은 평가는 `g_small_eval.py`). `check_brief.md` : 10분 점검 지시서(Sonnet용, 읽기 전용, 이상 없으면 '없음').  `bridge_any2.sh` : 반복 평가 그물 이름 잇기. `best_watch.sh` : 가장 좋은 판단부 정하기
-- `~/cle53_data/perc_loop.sh`(전방 인지 자동 학습, `PERC_WORKERS=4`)·`review_net.sh`(Gazebo 검토, 후방 그물 = rear_adopted)·`rear_cycle.sh`(후방 인지 R 학습·검토)
-- `~/cle53_data/progress.py` : 진행 창(`gnome-terminal --title=학습진행 -- python3 ~/cle53_data/progress.py`). `health.sh` → `health.log`(10분 검사, `[이상]` 줄, GPU 60% 미만 10분이면 표시)
-- `docs/mission1/실차_측정목록.md`·`mission1_spec.md`·`인지부_학습규칙.md`·`판단부_학습규칙.md`·`성능기록/`·`다른노트북_촬영.md`
-- 백업·기록: `~/cle53_data/pipeline_1214.log`, `snapshots/decide_bev/`·`snapshots/perc_bev/`, 판단부 `m1_decide_bev/log.txt`·`progress.txt`
+## 진행 중인 것
+- 반복 학습 내용(`~/cle53_data/decide_env`): EXTREME=0.5(학습 주행 절반 매우 어려운 맵, 정답 운전사 완주만), REDWAIT=1(빨간불 많은 맵), SPOT=6·SPOT2D=6(실패 지점 연습, 빨간불 실패 3배), 4회차마다 새 맵 평가(매우 어려운 500·공식 장애물 300·빨간불 100) → 원인 분석 → 실패 지점 추가.
 
-## 주의(함정)
-- `pgrep -f`/`pkill -f` 금지(자기 명령줄에 걸림). PID·세션(`pkill -s <sid>`)으로.
-- `git commit -a` 금지: 작업 폴더에 사용자 미커밋 변경이 많음. 바꾼 파일만 add.
-- 지킴이는 메모리 1.5GB 아래면 판단부를 재시작해 진행 중 학습 에폭을 잃음. 인지 학습과 겹치면 램 부족. 판단부 학습은 GPU 메모리 1.5GB 없으면 CPU로 감(느림).
-- 지킴이 v9는 다음 회차 주행이 막 시작(progress '주행 3/30 이하')일 때만 일꾼을 늘림(회차 저장 직후 재시작이 학습·평가를 날렸음).
-- Gazebo 검토 중 CPU 많이 쓰는 일 금지(인지 초당 8장 미만이면 그 판은 조건 미달로 표시). 검토 결과에 인지 초당 장수를 적을 것.
-- 동시에 두 시뮬 금지. 병렬 촬영 이 컴퓨터는 최대 3칸. 끝나면 `ps -eo pid,cmd | grep -E "simulation_sender|camera_sim|gzserver"`가 비어야 함.
-- 모델·월드·launch 수정 뒤 `colcon build --packages-select simulation_pkg`, install 쪽 `cmp` 확인.
-- 이 컴퓨터(RTX 3060 Ti)는 밤 점광원 16개를 다 그려 노트북 밤 사진(30~40)보다 밝음(원인 추정, 사용자 판단 필요).
-- 새 세션이면 10분 점검 cron을 다시 걸 것(`health.sh`·지킴이는 세션과 별개로 돌고 있음).
+## 다음 할 일
+- (사용자 15:05) 보고할 때 판단부 G 반복 회차를 따로 셈: G n회차 = 실제 판단부 회차 − 42 (실제 43 = G 1회차, 44 = G 2회차). 실제 회차도 괄호로 같이 적음.
+0. (사용자 14:45) 판단부 회차 44 학습 10에폭과 그 평가까지 끝나면 `~/cle53_data/stop_after_r44.sh`가 mode pause로 자동 학습 멈춤·대기(예상 21시쯤). 다시 하려면 `mode.sh decide`. G 20에폭 평가: 튼튼함 89(off_road 8·too_close 3, 10에폭 93), 간격 17.1cm. off_road 원인 분석은 몇 회차 돈 뒤 평가하고 정함. health.sh 판단부 기다림 기준 항상 40분으로 고침.
+2. 10·20에폭·옛 그물 비교 표 사용자 보고(Sonnet 초안 → 메인 검토), `docs/mission1/성능기록/`에 한 줄.
+3. 튼튼함 too_close(장애물 간격) 실패가 20에폭에도 남으면 원인 분석을 가장 먼저(사용자 06:25).
+4. 반복 '실제 회차'·이름 어긋남(N=실제−8, `bridge_any2.sh`), 4회차마다 `best_watch.sh` 확인.
+5. 보류: 전방 인지(P9b32 유지) 새 촬영, 시뮬 라이다 7.4Hz(다음 촬영부터), 실차 측정(`docs/mission1/실차_측정목록.md`, 시험장은 대회 일주일 전만).
+
+## 건드린 파일
+- 코드 변경 없음. `health.sh` 프로세스만 재시작(`setsid nohup timeout 604800 bash health.sh`).
+
+## 실행/검증 방법
+- 상태: `tail ~/cle53_data/m1_decide_G_fresh.out ~/cle53_data/health.log ~/cle53_data/pipeline_1214.log; cat ~/cle53_data/mode; free -m`
+
+## 막힌 점·주의
+- 학습 중 큰 Chrome 탭(3.7GB)이 열리면 남은 메모리 1.8GB까지 떨어짐(스왑 없음, 1.5GB 미만 위험).
+- `pgrep -f`/`pkill -f` 금지, `git commit -a` 금지, 동시에 두 시뮬 금지, Gazebo 시험 중 학습 SIGSTOP(CLAUDE.md).
+- 규칙·결정 전체는 `docs/mission1/HANDOFF_기록_20261216.md`와 CLAUDE.md, 메모리 참고(빨간불은 학습으로만, 판단부 p99 20ms 이하, 되돌리기 BACK_ROBUST=10 BACK_EVAL=5, 옛 best 지우지 않음).
