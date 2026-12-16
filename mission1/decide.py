@@ -295,12 +295,20 @@ def lag_obs(hist, obs, rng, state):
     return dict(old, bev=moved, last=obs['last'], v_cmd=obs['v_cmd'], steer=obs['steer'])   # 속도·조향·직전 판단은 차 안 정보라 지금 값
 
 
+def expert_ok(seed, variant):
+    """[추가 2026-12-17] 실패 지점의 이 시작 상태에서 정답 운전사 혼자 완주하는가. 못 하면 정답이 틀린 것이라 연습에 안 씀"""
+    return rollout((seed, 1.0, None, 0, variant))[3] == 'finish'
+
+
 def rollout(args):
     seed, beta, state_dict, shake, *rest = args
     variant = (rest[0] if rest and rest[0] else ('hard' if HARD else None))   # 맵 변형(maps/track.yaml의 묶음 이름). 어려운 맵 기본은 hard
     if variant in ('spot', 'spot2d') and len(rest) > 2 and rest[2] > 1:
         # [추가 2026-12-13 사용자] SPOT_REP: 실패 지점 연습 맵 하나가 그 구간을 여러 번(시작 상태는 매번 다름). 결과는 처음 실패한 것
-        parts = [rollout((seed + 100000 * k, beta, state_dict, shake, variant, rest[1])) for k in range(rest[2])]
+        ss = [seed + 100000 * k for k in range(rest[2])]
+        if variant == 'spot2d':
+            ss = [s for s in ss if expert_ok(s, variant)] or ss[:1]
+        parts = [rollout((s, beta, state_dict, shake, variant, rest[1])) for s in ss]
         bad = [x[3] for x in parts if x[3] != 'finish']
         return ((np.concatenate([x[0][0] for x in parts]), np.concatenate([x[0][1] for x in parts])),
                 np.concatenate([x[1] for x in parts]), np.concatenate([x[2] for x in parts]), bad[0] if bad else 'finish')
@@ -453,6 +461,12 @@ def load_round(out, r):
 
 # ■ 역할: [추가 2026-12-14 사용자: 상황에 따라 CPU·GPU 골라 학습] 회차마다 학습 직전에 고른다.
 #   DECIDE_DEVICE=cpu|cuda는 그대로, auto(기본)는 GPU가 있고 남은 GPU 메모리가 DECIDE_GPU_MIN_MB(기본 1500) 이상이며 Gazebo가 안 돌 때만 cuda
+def load_extra(out):
+    """[추가 2026-12-17 사용자] G가 틀린 장면만 모은 데이터(mission1/fail_round.py, 전체의 15%). 회차 번호를 안 쓰게 따로 둔 파일
+    shortcut: 데이터 목록에 하나 더 끼므로 oversample.txt(회차 번호로 자름)와 함께 쓰면 자리가 밀림, 함께 쓸 때 고칠 것"""
+    return [load_round(out, '_fail0')] if os.path.exists(os.path.join(out, 'round_fail0.npz')) else []
+
+
 def fail_spot_2d():
     """2D 큰 평가 실패 지점 목록이 있으면 True"""
     import mission1.fail_spot as fail_spot
@@ -593,6 +607,7 @@ def main():
         while os.path.exists(os.path.join(out, f'round{start}.npz')):
             data.append(load_round(out, start))
             start += 1
+        data += load_extra(out)
         log(f'이어서: 회차 {start}개 데이터 {sum(len(d[2]) for d in data)}개, 그물 {out}/model.pt')
     with Pool(procs) as pool:
         for r in range(start, start + rounds if resume else rounds + 1):
@@ -705,6 +720,7 @@ def fresh(out, epochs):
     while os.path.exists(os.path.join(out, f'round{r}.npz')):
         data.append(load_round(out, r))
         r += 1
+    data += load_extra(out)
     net = make_net(data[0][2].shape[1]).train()
     log(f'처음부터 학습(구조 {ARCH}, 파라미터 {sum(p.numel() for p in net.parameters()) / 1e6:.1f}M): 회차 {r}개 데이터 {sum(len(d[2]) for d in data)}개, {epochs}에폭')
 
