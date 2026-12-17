@@ -490,7 +490,14 @@ def train_device():
         time.sleep(30)
 
 
-def train(net, data, epochs, log, dup=None, after_epoch=None):
+def load_ck(path, r):
+    """회차 r의 학습이 끝나지 않았으면 저장해 둔 상태(dict), 아니면 None"""
+    c = torch.load(path, map_location='cpu') if os.path.exists(path) else None
+    return c if c and c['r'] == r else None
+
+
+def train(net, data, epochs, log, dup=None, after_epoch=None, ck=None):
+    # ck=(파일, 회차): [추가 2026-12-17] 에폭마다 그물·학습 상태를 저장해, 도중에 꺼지면 다음에 켤 때 그 에폭부터 이어 배움(전엔 회차 학습이 통째로 사라짐)
     # data = 회차별 (칸 번호 flat, 걸음별 개수 n, 숫자, 정답). GPU가 있으면 GPU로 배운다(격자가 커져 CPU로는 회차당 몇 시간)
     dev = train_device()
     ds = Steps(data, dots=dev == 'cuda')
@@ -501,7 +508,20 @@ def train(net, data, epochs, log, dup=None, after_epoch=None):
     log(f'  학습 장치 {dev} (DECIDE_DEVICE={os.environ.get("DECIDE_DEVICE", "auto")})')
     net.to(dev)
     opt = torch.optim.AdamW(net.parameters(), 1e-3, weight_decay=1e-4)
-    for ep in range(epochs):
+    ep0 = 0
+    if ck and (c := load_ck(*ck)):
+        net.load_state_dict(c['net']); ep0 = c['ep']
+        if c['opt']:
+            opt.load_state_dict(c['opt'])
+        del c
+
+    def save(ep):
+        if ck:
+            torch.save(dict(r=ck[1], ep=ep, net=net.state_dict(), opt=opt.state_dict() if ep else None), ck[0] + '.tmp')
+            os.replace(ck[0] + '.tmp', ck[0])
+    if not ep0:
+        save(0)                                          # 첫 에폭 도중에 꺼져도 '이 회차는 아직 안 배움'이 남게
+    for ep in range(ep0, epochs):
         tot = 0.0
         # [2026-12-17] LOAD_WORKERS: GPU로 배울 때 일꾼 하나가 CPU 2%만 써서 2개면 충분(개당 메모리 약 0.4GB). 개수가 달라도 배우는 순서는 같음
         dl = torch.utils.data.DataLoader(ds, 256, sampler=np.random.permutation(idx).tolist(), num_workers=int(os.environ.get('LOAD_WORKERS', '6')), pin_memory=ds.dots)
@@ -517,6 +537,7 @@ def train(net, data, epochs, log, dup=None, after_epoch=None):
             tot += loss.item() * len(y)
         if True:                                         # [바꿈 2026-12-13 사용자] 5에폭마다 → 매 에폭, 시각과 함께(진행 보기 창 ~/cle53_data/progress.py)
             log(f'  에폭 {ep + 1}/{epochs} {time.strftime("%H:%M:%S")} 손실 {tot / len(idx):.4f} ({n}개{"" if dup is None else f", 회차 {dup[0]}부터 {dup[1]}배"})')
+        save(ep + 1)
         if after_epoch:
             after_epoch(ep)
     net.to('cpu')
@@ -610,75 +631,81 @@ def main():
             start += 1
         data += load_extra(out)
         log(f'이어서: 회차 {start}개 데이터 {sum(len(d[2]) for d in data)}개, 그물 {out}/model.pt')
+    ckf = os.path.join(out, 'train_ck.pt')
+    redo = start - 1 if resume and load_ck(ckf, start - 1) else None   # 주행은 모았는데 학습이 안 끝난 회차 → 주행을 건너뛰고 학습부터
     with Pool(procs) as pool:
-        for r in range(start, start + rounds if resume else rounds + 1):
-            beta = float(os.environ.get('BETA', BETA[min(r, len(BETA) - 1)]))
-            # ↑ BETA 환경변수로 덮어쓰기(2026-12-12 사용자 제안): 차선 밖 물체를 새로 배울 때 그물 혼자 달리면 금방 이탈해 한 바퀴 데이터가 적다
-            #   (회차 23: 30맵 1만 1천 개, 평소 4만 8천 개) → 정답 운전사가 절반을 운전해 물체가 있는 정상 주행을 끝까지 보여 준다
-            sd = None if net is None else {k: t.clone() for k, t in net.state_dict().items()}
-            seeds = range(r * n_map, (r + 1) * n_map)
-            # 앞의 40%는 실행을 흔든다(설계: 30~50%)
-            # [추가 2026-12-12] 기본 맵 학습 주행의 1/3은 빨간불 대기 많은 맵(redwait). 빨간불 앞에서 기다리다 출발한 실수 대책.
-            #   평가 맵(EVAL_SEEDS)은 그대로 두어 98% 기준이 바뀌지 않게 한다
-            jobs = [(s, beta, sd, (2 if KICK else 1) if i < 0.4 * n_map else 0, ('bigobs' if HARD else 'redwait') if i % 3 == 2 else None, .8 if i % 3 == 1 else 0.0) for i, s in enumerate(seeds)]
-            # [추가 2026-12-13 사용자] REDWAIT=1: 빨간불 많은 맵으로 모방학습(정답 운전사 정지 유지·신호 지연 고친 뒤). 3개 중 2개를 redwait로
-            if os.environ.get('REDWAIT') == '1':
-                jobs = [j[:4] + ('redwait' if i % 3 else j[4],) + j[5:] for i, j in enumerate(jobs)]   # 어려운 맵에서는 3개 중 1개를 큰 차 많은 맵으로
-            if EXTREME and os.path.exists(EXTREME_SEEDS):
-                pool_x = json.load(open(EXTREME_SEEDS))['finish']
-                m = int(round(EXTREME * n_map))
-                for j, k in enumerate(np.round(np.arange(m) / EXTREME).astype(int)):
-                    jobs[k] = (pool_x[(r * m + j) % len(pool_x)], beta, sd, jobs[k][3], 'extreme', jobs[k][5])
-            # [추가 2026-12-12 사용자 제안] 직전 회차 학습 주행에서 실패한 맵을 다시 달린다(맵 수의 1/3까지, 새 맵 자리를 대신함).
-            #   평가 맵(EVAL_SEEDS)은 학습 주행에 없으니 섞이지 않는다. 회차마다 새로 실행되므로 파일로 넘긴다
-            failf = os.path.join(out, 'failed_maps.json')
-            # 각 항목 [시드, 맵 변형, 장애물 옆 물체, 연속 실패 수]. 3회차 연속 실패하면 빼서 stuck_maps.json에 남긴다(원인 따로 확인, 사용자 결정)
-            saved = [a + [1] * (4 - len(a)) for a in json.load(open(failf))] if os.path.exists(failf) else []
-            if os.environ.get('AGAIN') == '0':                        # [추가 2026-12-14 사용자] 효과 재기용 대조군: 다시 달리기 끔(새 맵만)
-                saved = []
-            again, later = saved[:n_map // 3], saved[n_map // 3:]     # 못 다 달린 것은 다음 회차로 넘긴다
-            for j, (s, var, near, _) in enumerate(again):
-                k = n_map - 1 - j                                     # 뒤쪽(흔들기 안 하는 자리)부터 바꾼다
-                jobs[k] = (s, beta, sd, jobs[k][3], var, near)
-            # [추가 2026-12-13 사용자] SPOT=<개수>: Gazebo 실패 지점 연습(fail_spots.json). 흔들기 안 하는 자리 앞쪽부터 바꾼다(시작 상태를 따로 흔듦)
-            # [고침 2026-12-15 코드 검토] 자리는 흔들기 자리 뒤 ~ 다시 달리기 자리 앞까지만(넘치면 IndexError·다시 달리기와 겹침) → 넘친 만큼 줄이고 로그
-            room = max(0, n_map - int(0.4 * n_map) - len(again))
-            n1 = min(SPOT, room) if SPOT and spots_now() else 0
-            n2 = min(SPOT2D, room - n1) if SPOT2D and fail_spot_2d() else 0   # [추가 2026-12-15 사용자] 큰 평가 실패 지점 연습
-            for i in range(n1 + n2):
-                k = int(0.4 * n_map) + i
-                jobs[k] = (jobs[k][0], beta, sd, 0, 'spot' if i < n1 else 'spot2d', 0.0, SPOT_REP)
-            if (SPOT and n1 < SPOT) or (SPOT2D and n2 < SPOT2D):
-                log(f'  실패 지점 연습 자리 모자람: SPOT {n1}/{SPOT}, SPOT2D {n2}/{SPOT2D} (맵 {n_map}, 다시 달리기 {len(again)})')
-            res = run_maps(pool, jobs, f'회차 {r} 주행')
-            count = {a[0]: a[3] for a in again}
-            fails = [[j[0], j[4], j[5], count.get(j[0], 0) + 1] for j, x in zip(jobs, res) if x[3] != 'finish']
-            stuck = [f for f in fails if f[3] >= 3]
-            if stuck:
-                stf = os.path.join(out, 'stuck_maps.json')
-                old = json.load(open(stf)) if os.path.exists(stf) else []
-                json.dump(old + [f + [r] for f in stuck], open(stf, 'w'))
-                log(f'  3회차 연속 실패해 다시 달리기에서 뺀 맵: {[f[0] for f in stuck]} (stuck_maps.json)')
-            json.dump(later + [f for f in fails if f[3] < 3], open(failf, 'w'))
-            flat = np.concatenate([x[0][0] for x in res])
-            cnt_ = np.concatenate([x[0][1] for x in res])
-            v, y = (np.concatenate(k) for k in zip(*[x[1:3] for x in res]))
-            tmp = os.path.join(out, f'round{r}.tmp.npz')
-            np.savez_compressed(tmp, flat=flat, n=cnt_, vec=v, y=y)
-            os.replace(tmp, os.path.join(out, f'round{r}.npz'))
-            # ↑ [수정 2026-12-13] 이유: 메모리 지킴이가 쓰는 도중의 round{r}.npz를 '저장 끝'으로 보고 재시작해 반쪽 파일로 --resume이 깨짐 → 다 쓴 뒤 이름 바꿈
-            del flat, cnt_                                    # 메모리에서 놓고 디스크 배열로 다시 연다
-            data.append(load_round(out, r))                   # 회차별로 하나씩(격자는 칸 번호로, 그림은 학습 때 그림)
-            log(f'회차 {r}(정답 운전 비율 {beta}{", 어려운 맵" if HARD else ""}{"" if KICK else ", 확 꺾기 끔"}, 차선 밖 물체 {os.environ.get("CLUTTER", "1")}): 맵 {n_map}개, {len(y)}개 모음, 주행 결과 {dict(collections.Counter(x[3] for x in res))}, 실패 맵 다시 {len(again)}개')
-            res = None                                        # 맵별 조각을 놓아 메모리를 비운다
+        for r in range(start if redo is None else redo, start + rounds if resume else rounds + 1):
+            if r == redo:
+                log(f'회차 {r}(이어 학습, 주행 데이터는 이미 모음)')
+            else:
+                beta = float(os.environ.get('BETA', BETA[min(r, len(BETA) - 1)]))
+                # ↑ BETA 환경변수로 덮어쓰기(2026-12-12 사용자 제안): 차선 밖 물체를 새로 배울 때 그물 혼자 달리면 금방 이탈해 한 바퀴 데이터가 적다
+                #   (회차 23: 30맵 1만 1천 개, 평소 4만 8천 개) → 정답 운전사가 절반을 운전해 물체가 있는 정상 주행을 끝까지 보여 준다
+                sd = None if net is None else {k: t.clone() for k, t in net.state_dict().items()}
+                seeds = range(r * n_map, (r + 1) * n_map)
+                # 앞의 40%는 실행을 흔든다(설계: 30~50%)
+                # [추가 2026-12-12] 기본 맵 학습 주행의 1/3은 빨간불 대기 많은 맵(redwait). 빨간불 앞에서 기다리다 출발한 실수 대책.
+                #   평가 맵(EVAL_SEEDS)은 그대로 두어 98% 기준이 바뀌지 않게 한다
+                jobs = [(s, beta, sd, (2 if KICK else 1) if i < 0.4 * n_map else 0, ('bigobs' if HARD else 'redwait') if i % 3 == 2 else None, .8 if i % 3 == 1 else 0.0) for i, s in enumerate(seeds)]
+                # [추가 2026-12-13 사용자] REDWAIT=1: 빨간불 많은 맵으로 모방학습(정답 운전사 정지 유지·신호 지연 고친 뒤). 3개 중 2개를 redwait로
+                if os.environ.get('REDWAIT') == '1':
+                    jobs = [j[:4] + ('redwait' if i % 3 else j[4],) + j[5:] for i, j in enumerate(jobs)]   # 어려운 맵에서는 3개 중 1개를 큰 차 많은 맵으로
+                if EXTREME and os.path.exists(EXTREME_SEEDS):
+                    pool_x = json.load(open(EXTREME_SEEDS))['finish']
+                    m = int(round(EXTREME * n_map))
+                    for j, k in enumerate(np.round(np.arange(m) / EXTREME).astype(int)):
+                        jobs[k] = (pool_x[(r * m + j) % len(pool_x)], beta, sd, jobs[k][3], 'extreme', jobs[k][5])
+                # [추가 2026-12-12 사용자 제안] 직전 회차 학습 주행에서 실패한 맵을 다시 달린다(맵 수의 1/3까지, 새 맵 자리를 대신함).
+                #   평가 맵(EVAL_SEEDS)은 학습 주행에 없으니 섞이지 않는다. 회차마다 새로 실행되므로 파일로 넘긴다
+                failf = os.path.join(out, 'failed_maps.json')
+                # 각 항목 [시드, 맵 변형, 장애물 옆 물체, 연속 실패 수]. 3회차 연속 실패하면 빼서 stuck_maps.json에 남긴다(원인 따로 확인, 사용자 결정)
+                saved = [a + [1] * (4 - len(a)) for a in json.load(open(failf))] if os.path.exists(failf) else []
+                if os.environ.get('AGAIN') == '0':                        # [추가 2026-12-14 사용자] 효과 재기용 대조군: 다시 달리기 끔(새 맵만)
+                    saved = []
+                again, later = saved[:n_map // 3], saved[n_map // 3:]     # 못 다 달린 것은 다음 회차로 넘긴다
+                for j, (s, var, near, _) in enumerate(again):
+                    k = n_map - 1 - j                                     # 뒤쪽(흔들기 안 하는 자리)부터 바꾼다
+                    jobs[k] = (s, beta, sd, jobs[k][3], var, near)
+                # [추가 2026-12-13 사용자] SPOT=<개수>: Gazebo 실패 지점 연습(fail_spots.json). 흔들기 안 하는 자리 앞쪽부터 바꾼다(시작 상태를 따로 흔듦)
+                # [고침 2026-12-15 코드 검토] 자리는 흔들기 자리 뒤 ~ 다시 달리기 자리 앞까지만(넘치면 IndexError·다시 달리기와 겹침) → 넘친 만큼 줄이고 로그
+                room = max(0, n_map - int(0.4 * n_map) - len(again))
+                n1 = min(SPOT, room) if SPOT and spots_now() else 0
+                n2 = min(SPOT2D, room - n1) if SPOT2D and fail_spot_2d() else 0   # [추가 2026-12-15 사용자] 큰 평가 실패 지점 연습
+                for i in range(n1 + n2):
+                    k = int(0.4 * n_map) + i
+                    jobs[k] = (jobs[k][0], beta, sd, 0, 'spot' if i < n1 else 'spot2d', 0.0, SPOT_REP)
+                if (SPOT and n1 < SPOT) or (SPOT2D and n2 < SPOT2D):
+                    log(f'  실패 지점 연습 자리 모자람: SPOT {n1}/{SPOT}, SPOT2D {n2}/{SPOT2D} (맵 {n_map}, 다시 달리기 {len(again)})')
+                res = run_maps(pool, jobs, f'회차 {r} 주행')
+                count = {a[0]: a[3] for a in again}
+                fails = [[j[0], j[4], j[5], count.get(j[0], 0) + 1] for j, x in zip(jobs, res) if x[3] != 'finish']
+                stuck = [f for f in fails if f[3] >= 3]
+                if stuck:
+                    stf = os.path.join(out, 'stuck_maps.json')
+                    old = json.load(open(stf)) if os.path.exists(stf) else []
+                    json.dump(old + [f + [r] for f in stuck], open(stf, 'w'))
+                    log(f'  3회차 연속 실패해 다시 달리기에서 뺀 맵: {[f[0] for f in stuck]} (stuck_maps.json)')
+                json.dump(later + [f for f in fails if f[3] < 3], open(failf, 'w'))
+                flat = np.concatenate([x[0][0] for x in res])
+                cnt_ = np.concatenate([x[0][1] for x in res])
+                v, y = (np.concatenate(k) for k in zip(*[x[1:3] for x in res]))
+                tmp = os.path.join(out, f'round{r}.tmp.npz')
+                np.savez_compressed(tmp, flat=flat, n=cnt_, vec=v, y=y)
+                os.replace(tmp, os.path.join(out, f'round{r}.npz'))
+                # ↑ [수정 2026-12-13] 이유: 메모리 지킴이가 쓰는 도중의 round{r}.npz를 '저장 끝'으로 보고 재시작해 반쪽 파일로 --resume이 깨짐 → 다 쓴 뒤 이름 바꿈
+                del flat, cnt_                                    # 메모리에서 놓고 디스크 배열로 다시 연다
+                data.append(load_round(out, r))                   # 회차별로 하나씩(격자는 칸 번호로, 그림은 학습 때 그림)
+                log(f'회차 {r}(정답 운전 비율 {beta}{", 어려운 맵" if HARD else ""}{"" if KICK else ", 확 꺾기 끔"}, 차선 밖 물체 {os.environ.get("CLUTTER", "1")}): 맵 {n_map}개, {len(y)}개 모음, 주행 결과 {dict(collections.Counter(x[3] for x in res))}, 실패 맵 다시 {len(again)}개')
+                res = None                                        # 맵별 조각을 놓아 메모리를 비운다
             if net is None:
                 net = make_net(v.shape[1])
             net.train()
             # 회차당 에폭 15→10(2026-12-12 사용자: 3배 뽑기로 한 회차가 1시간 넘게 걸림)
             dupf = os.path.join(out, 'oversample.txt')                # 있으면 '회차 배수'(예: 23 3). 자동 스크립트 밖에서 켜고 끈다
-            train(net, data, 30 if r == 0 else 10, log, tuple(map(int, open(dupf).read().split())) if os.path.exists(dupf) else None)
+            train(net, data, 30 if r == 0 else 10, log, tuple(map(int, open(dupf).read().split())) if os.path.exists(dupf) else None, ck=(ckf, r))
             net.eval()
             torch.save(net.state_dict(), os.path.join(out, 'model.pt'))
+            os.remove(ckf)                                    # 이 회차 학습 끝
             if r % EVAL_EVERY:
                 # ↑ [추가 2026-12-14 사용자] 평가(맵 100·실패 지점·튼튼함 100·지연 시험)는 EVAL_EVERY 회차에 한 번만(회차당 시간 줄이기)
                 log(f'  평가 건너뜀(EVAL_EVERY={EVAL_EVERY}, 회차 번호가 {EVAL_EVERY}의 배수일 때만 평가)')
