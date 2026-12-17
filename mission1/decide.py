@@ -497,7 +497,7 @@ def load_ck(path, r):
 
 
 def train(net, data, epochs, log, dup=None, after_epoch=None, ck=None):
-    # ck=(파일, 회차): [추가 2026-12-17] 에폭마다 그물·학습 상태를 저장해, 도중에 꺼지면 다음에 켤 때 그 에폭부터 이어 배움(전엔 회차 학습이 통째로 사라짐)
+    # ck=(파일, 회차): [추가 2026-12-17] 에폭마다 + CK_SEC초(기본 300)마다 그물·학습 상태를 저장해, 도중에 꺼지면 다음에 켤 때 그 자리부터 이어 배움(전엔 회차 학습이 통째로 사라짐)
     # data = 회차별 (칸 번호 flat, 걸음별 개수 n, 숫자, 정답). GPU가 있으면 GPU로 배운다(격자가 커져 CPU로는 회차당 몇 시간)
     dev = train_device()
     ds = Steps(data, dots=dev == 'cuda')
@@ -508,24 +508,26 @@ def train(net, data, epochs, log, dup=None, after_epoch=None, ck=None):
     log(f'  학습 장치 {dev} (DECIDE_DEVICE={os.environ.get("DECIDE_DEVICE", "auto")})')
     net.to(dev)
     opt = torch.optim.AdamW(net.parameters(), 1e-3, weight_decay=1e-4)
-    ep0 = 0
+    ep0 = i0 = 0
     if ck and (c := load_ck(*ck)):
         net.load_state_dict(c['net']); ep0 = c['ep']
+        i0 = c.get('i', 0) if c.get('n') == len(idx) else 0   # 에폭 안에서 배운 묶음 수. 데이터가 바뀌었으면 그 에폭은 처음부터
         if c['opt']:
             opt.load_state_dict(c['opt'])
         del c
 
-    def save(ep):
+    def save(ep, i=0):
         if ck:
-            torch.save(dict(r=ck[1], ep=ep, net=net.state_dict(), opt=opt.state_dict() if ep else None), ck[0] + '.tmp')
+            torch.save(dict(r=ck[1], ep=ep, i=i, n=len(idx), net=net.state_dict(), opt=opt.state_dict() if ep or i else None), ck[0] + '.tmp')
             os.replace(ck[0] + '.tmp', ck[0])
-    if not ep0:
+    if not ep0 and not i0:
         save(0)                                          # 첫 에폭 도중에 꺼져도 '이 회차는 아직 안 배움'이 남게
     for ep in range(ep0, epochs):
-        tot = 0.0
+        tot, seen, t_ck = 0.0, 0, time.time()
+        order = (np.random.default_rng([ck[1], ep]) if ck else np.random).permutation(idx)   # 이어 배울 때 남은 걸음을 알도록 회차·에폭으로 정한 순서
         # [2026-12-17] LOAD_WORKERS: GPU로 배울 때 일꾼 하나가 CPU 2%만 써서 2개면 충분(개당 메모리 약 0.4GB). 개수가 달라도 배우는 순서는 같음
-        dl = torch.utils.data.DataLoader(ds, 256, sampler=np.random.permutation(idx).tolist(), num_workers=int(os.environ.get('LOAD_WORKERS', '6')), pin_memory=ds.dots)
-        for g, v, y in dl:
+        dl = torch.utils.data.DataLoader(ds, 256, sampler=order[i0 * 256:].tolist(), num_workers=int(os.environ.get('LOAD_WORKERS', '6')), pin_memory=ds.dots)
+        for i, (g, v, y) in enumerate(dl, i0 + 1):
             g = blur_gpu(g.to(dev, non_blocking=True)) if ds.dots else g.to(dev)
             v = v.to(dev)
             if PREV_DROP:
@@ -534,9 +536,12 @@ def train(net, data, epochs, log, dup=None, after_epoch=None, ck=None):
             opt.zero_grad()
             loss.backward()
             opt.step()
-            tot += loss.item() * len(y)
+            tot += loss.item() * len(y); seen += len(y)
+            if ck and time.time() - t_ck > float(os.environ.get('CK_SEC', 300)):
+                save(ep, i); t_ck = time.time()
+        i0 = 0
         if True:                                         # [바꿈 2026-12-13 사용자] 5에폭마다 → 매 에폭, 시각과 함께(진행 보기 창 ~/cle53_data/progress.py)
-            log(f'  에폭 {ep + 1}/{epochs} {time.strftime("%H:%M:%S")} 손실 {tot / len(idx):.4f} ({n}개{"" if dup is None else f", 회차 {dup[0]}부터 {dup[1]}배"})')
+            log(f'  에폭 {ep + 1}/{epochs} {time.strftime("%H:%M:%S")} 손실 {tot / max(seen, 1):.4f} ({n}개{"" if dup is None else f", 회차 {dup[0]}부터 {dup[1]}배"})')
         save(ep + 1)
         if after_epoch:
             after_epoch(ep)

@@ -53,3 +53,31 @@ def test_resume(tmp_path, monkeypatch):
     assert '회차 1(이어 학습' in log and log.count('에폭 4/10') == 2 and log.count('에폭 3/10') == 2   # 회차 1(나눠서 한 번)·회차 2
     assert drives == ['회차 1 주행', '회차 2 주행'] and log.count('에폭 10/10') == 2
     assert not (tmp_path / 'train_ck.pt').exists()
+
+
+def test_resume_mid_epoch(tmp_path, monkeypatch):
+    """에폭 도중 저장에서 이으면, 안 끊긴 학습과 그물이 같고 이미 배운 묶음은 다시 안 배움"""
+    monkeypatch.setenv('DECIDE_DEVICE', 'cpu'); monkeypatch.setenv('LOAD_WORKERS', '0'); monkeypatch.setenv('CK_SEC', '0')
+    monkeypatch.setattr(D, 'PREV_DROP', 0.0)
+    (a, b), v, y, _ = one()
+    data = [(np.tile(a, (150, 1)), np.tile(b, (150, 1)), np.tile(v, (150, 1)) * np.linspace(.1, 1, 600, dtype=np.float32)[:, None], np.tile(y, (150, 1)))]   # 600걸음 = 에폭당 3묶음
+    torch.manual_seed(0); start = D.make_net(25).state_dict()
+    real, calls, stop = D.loss_fn, [0], [None]
+
+    def loss(*x):
+        calls[0] += 1
+        if calls[0] == stop[0]:
+            raise KeyboardInterrupt
+        return real(*x)
+    monkeypatch.setattr(D, 'loss_fn', loss)
+
+    def run(f, at):
+        net = D.make_net(25); net.load_state_dict(start); net.train(); calls[0], stop[0] = 0, at
+        D.train(net, data, 2, lambda s: None, ck=(str(tmp_path / f), 7))
+        return net.state_dict()
+    whole = run('a', None)
+    with pytest.raises(KeyboardInterrupt):
+        run('b', 5)                                            # 2에폭 2번째 묶음에서 꺼짐
+    c = torch.load(tmp_path / 'b'); assert (c['ep'], c['i']) == (1, 1)
+    part = run('b', None); assert calls[0] == 2                   # 남은 2묶음만
+    assert all(torch.allclose(whole[k].float(), part[k].float(), atol=1e-5) for k in whole)
