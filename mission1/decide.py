@@ -506,6 +506,7 @@ def train(net, data, epochs, log, dup=None, after_epoch=None, ck=None):
     # dup=(회차, 배수): 그 회차부터의 데이터를 에폭마다 배수만큼 뽑는다(2026-12-12 사용자 결정: 차선 밖 물체 실패 기록 3배)
     idx = np.arange(n) if dup is None else np.concatenate([np.arange(offs[min(dup[0], len(data))])] + [np.arange(offs[min(dup[0], len(data))], n)] * dup[1])
     log(f'  학습 장치 {dev} (DECIDE_DEVICE={os.environ.get("DECIDE_DEVICE", "auto")})')
+    share = min(max(float(os.environ.get('GPU_SHARE', 1)), 0.1), 1.0)   # [추가 2026-12-18 사용자] GPU를 쓰는 시간 비율(0.8 = 묶음마다 계산 시간의 1/4을 쉼). 배우는 내용은 같음
     net.to(dev)
     opt = torch.optim.AdamW(net.parameters(), 1e-3, weight_decay=1e-4)
     ep0 = i0 = 0
@@ -528,6 +529,7 @@ def train(net, data, epochs, log, dup=None, after_epoch=None, ck=None):
         # [2026-12-17] LOAD_WORKERS: GPU로 배울 때 일꾼 하나가 CPU 2%만 써서 2개면 충분(개당 메모리 약 0.4GB). 개수가 달라도 배우는 순서는 같음
         dl = torch.utils.data.DataLoader(ds, 256, sampler=order[i0 * 256:].tolist(), num_workers=int(os.environ.get('LOAD_WORKERS', '6')), pin_memory=ds.dots)
         for i, (g, v, y) in enumerate(dl, i0 + 1):
+            t_gpu = time.time()
             g = blur_gpu(g.to(dev, non_blocking=True)) if ds.dots else g.to(dev)
             v = v.to(dev)
             if PREV_DROP:
@@ -536,7 +538,9 @@ def train(net, data, epochs, log, dup=None, after_epoch=None, ck=None):
             opt.zero_grad()
             loss.backward()
             opt.step()
-            tot += loss.item() * len(y); seen += len(y)
+            tot += loss.item() * len(y); seen += len(y)   # item()이 GPU 계산이 끝날 때까지 기다림 → 아래 시간 재기가 맞음
+            if dev == 'cuda' and share < 1:
+                time.sleep((time.time() - t_gpu) * (1 / share - 1))
             if ck and time.time() - t_ck > float(os.environ.get('CK_SEC', 300)):
                 save(ep, i); t_ck = time.time()
         i0 = 0
