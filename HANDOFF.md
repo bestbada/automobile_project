@@ -28,6 +28,7 @@
   공식 장애물 완주율 96% 아래면 비율 5%p씩 낮춤(최소 5%, `fail_frac`). 실패하면 pipeline에 '[실패 반복 N] [이상]'을 남기고 옛 데이터로 이어 감. 첫 바퀴 = 반복 40(실제 48). 사용자 12-17 13시: 12-24 뒤에도 계속 → 반복·지킴이·평가 도우미·절전 막기 모두 60일(`timeout 60d`)로 다시 켬(2027-02-15쯤까지).
   자동 절전(90분) 막음: `gnome-session-inhibit --inhibit suspend … sleep 60d`(설정은 안 바꿈, 재부팅하면 다시 켤 것).
   재부팅하면 자동으로 안 켜짐 → 위 '다시 켜는 법'. 도중이던 fail_cycle은 `bash fail_cycle.sh <N> ~/cle53_data/snapshots/decide_bev/r<N>_for_eval.pt`로 따로 켬(decide_loop가 평가 중이 아닐 때).
+- **에뮬레이터(약 7.6GB)와 같이 씀(사용자 12-17)**: 판단부 일꾼 최대 4(`~/cle53_data/decide_max_workers`, 바꾸면 지킴이 다시 켤 것), 학습 때 데이터 일꾼 6→2(`LOAD_WORKERS=2`, 하나가 CPU 2%만 씀·약 1.7GB 아낌), 회차 평가 일꾼 10→6, 큰 평가·맵 거르기·실패 데이터 일꾼은 남은 메모리로 2~11개 자동(`loop_lib.sh` nproc_mem). 실제 47 주행이 시작할 때 지킴이가 다시 켜며 적용됨.
 - 학습진행 창(`~/cle53_data/progress.py`): 판단부 칸이 맨 위, 그 아래 큰 평가·맵 거르기·원인 분석·실패 데이터 진행 칸(사용자 12-17). `round_fail0.npz`를 회차로 잘못 읽던 오류 고침.
 - **GPU/CPU 고르기(사용자 12-17)**: 큰 평가(`eval_decide_big.py`, 옛 판 .v2.py)와 원인 분석의 FA·IG(`explain_fail.py`)도 판단부 추론을 GPU로. 스위치는 모두 `DECIDE_INFER=auto|gpu|cpu`(auto = 그물 G면 GPU), 학습은 `DECIDE_DEVICE`. 확인: 33판 기록이 CPU와 똑같음, 평가 1분 6판 → 15판, FA·IG 한 판 29~43초 → 1~2초. 주행 계산(차 움직임·가짜 인지·심판·정답 운전사)은 numpy라 CPU 그대로 → 평가 중 CPU 100%·GPU 20~40%가 정상.
 - **30분 점검(사용자 12-17 05시, 다시 켜 달라고 함)**: 세션 cron이 `~/cle53_data/check30.sh` 실행(이상 없으면 '없음'). 세션이 닫히면 사라짐. 앞의 '10분 점검 켜지 말 것'은 이것으로 바뀜.

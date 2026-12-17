@@ -503,7 +503,8 @@ def train(net, data, epochs, log, dup=None, after_epoch=None):
     opt = torch.optim.AdamW(net.parameters(), 1e-3, weight_decay=1e-4)
     for ep in range(epochs):
         tot = 0.0
-        dl = torch.utils.data.DataLoader(ds, 256, sampler=np.random.permutation(idx).tolist(), num_workers=6, pin_memory=ds.dots)
+        # [2026-12-17] LOAD_WORKERS: GPU로 배울 때 일꾼 하나가 CPU 2%만 써서 2개면 충분(개당 메모리 약 0.4GB). 개수가 달라도 배우는 순서는 같음
+        dl = torch.utils.data.DataLoader(ds, 256, sampler=np.random.permutation(idx).tolist(), num_workers=int(os.environ.get('LOAD_WORKERS', '6')), pin_memory=ds.dots)
         for g, v, y in dl:
             g = blur_gpu(g.to(dev, non_blocking=True)) if ds.dots else g.to(dev)
             v = v.to(dev)
