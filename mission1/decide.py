@@ -530,17 +530,25 @@ def train(net, data, epochs, log, dup=None, after_epoch=None, ck=None):
         dl = torch.utils.data.DataLoader(ds, 256, sampler=order[i0 * 256:].tolist(), num_workers=int(os.environ.get('LOAD_WORKERS', '6')), pin_memory=ds.dots)
         for i, (g, v, y) in enumerate(dl, i0 + 1):
             t_gpu = time.time()
+
+            def rest():   # [바꿈 2026-12-18 사용자: 모니터 순간값도 80%] 앞·뒤 계산·갱신마다 나눠 쉼(한 번에 쉬면 순간값은 100%로 보임)
+                nonlocal t_gpu
+                if dev == 'cuda' and share < 1:
+                    torch.cuda.synchronize()
+                    time.sleep((time.time() - t_gpu) * (1 / share - 1))
+                    t_gpu = time.time()
             g = blur_gpu(g.to(dev, non_blocking=True)) if ds.dots else g.to(dev)
             v = v.to(dev)
             if PREV_DROP:
                 v[torch.rand(len(v), device=dev) < PREV_DROP, 13:23] = 0.0     # 직전 경로 지우기(설명은 위 PREV_DROP)
             loss = loss_fn(net(g, v), y.to(dev))
+            rest()
             opt.zero_grad()
             loss.backward()
+            rest()
             opt.step()
-            tot += loss.item() * len(y); seen += len(y)   # item()이 GPU 계산이 끝날 때까지 기다림 → 아래 시간 재기가 맞음
-            if dev == 'cuda' and share < 1:
-                time.sleep((time.time() - t_gpu) * (1 / share - 1))
+            tot += loss.item() * len(y); seen += len(y)
+            rest()
             if ck and time.time() - t_ck > float(os.environ.get('CK_SEC', 300)):
                 save(ep, i); t_ck = time.time()
         i0 = 0
