@@ -228,8 +228,15 @@ def target(d):
     return np.r_[d.path_y, d.v_target / V_MAX, d.mode == STOP].astype(np.float32)
 
 
+STOP_V_W = 4.0
+# ↑ [추가 2026-12-20 사용자] 정답이 '서라'·속도 0인 걸음의 속도 손실 배수. 반복 44 공식 맵에서 G 10회차가 '서라'는 맞히고 속도를
+#   0.1~0.6m/s 내어 정지선 앞에서 밀려 나가 빨간불 통과 91판(4배는 근거 없는 첫 값, 다음 큰 평가로 확인)
+
+
 def loss_fn(out, y):
-    return F.smooth_l1_loss(out[:, :10], y[:, :10], beta=0.05) + F.smooth_l1_loss(out[:, 10], y[:, 10], beta=0.05) \
+    w = 1 + (STOP_V_W - 1) * ((y[:, 11] > .5) & (y[:, 10] == 0)).float()
+    return F.smooth_l1_loss(out[:, :10], y[:, :10], beta=0.05) \
+        + (w * F.smooth_l1_loss(out[:, 10], y[:, 10], beta=0.05, reduction='none')).mean() \
         + 0.1 * F.binary_cross_entropy_with_logits(out[:, 11], y[:, 11])
 
 

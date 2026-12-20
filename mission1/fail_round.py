@@ -35,7 +35,8 @@ def sources():
     # ↑ .json은 그 평가가 끝나야 생김(도중인 .jsonl을 쓰지 않게)
     m1000 = LOOP + ('m1000' if n == 36 else f'r{n}_m1000') + '_extreme.json'
     more = [m1000 + 'l'] if os.path.exists(m1000) else []
-    return sorted(glob.glob(f'{LOOP}r{n}_new_*.jsonl') + glob.glob(f'{LOOP}r{n}_reg_*.jsonl')) + more, [f'{LOOP}r{n}_new_extreme.jsonl'] + more
+    return sorted(glob.glob(f'{LOOP}r{n}_new_*.jsonl') + glob.glob(f'{LOOP}r{n}_reg_*.jsonl')) + more, [f'{LOOP}r{n}_new_extreme.jsonl', f'{LOOP}r{n}_new_offrand.jsonl'] + more
+    # ↑ [바꿈 2026-12-20 사용자] 비율에 공식 장애물 맵도 셈. 전에는 매우 어려운 맵 비율만 써서 공식 맵 빨간불 통과 91판(반복 44)이 빨간불 몫 0.7%를 100곳이 나눠 가짐
 
 
 def shares(paths):
