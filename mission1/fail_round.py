@@ -86,6 +86,14 @@ def job(a):
     return spot['kind'], out, bad
 
 
+def fit(n, base, frac):
+    """[2026-12-21 사용자] 모은 걸음 n이 비율 frac(15%)을 못 채우면 5%p씩 낮춘 비율(최소 5%). 다음 반복은 다시 15%부터 해 보므로 차면 저절로 올라감"""
+    f = frac
+    while f > .05 + 1e-9 and n < .99 * f / (1 - f) * base:
+        f = round(f - .05, 2)
+    return f
+
+
 def drive(out, pt, procs=11, frac=0.15):
     D.HARD = True; judge.C['time_limit'] = 900.0
     paths, ratio = sources()
@@ -114,12 +122,17 @@ def drive(out, pt, procs=11, frac=0.15):
                 bad += b
                 for x in xs:
                     if got[kind] < goal[kind] and len(x[2]):
-                        keep.append(x); got[kind] += len(x[2]); res[kind, x[3]] += 1
+                        keep.append((kind, x)); got[kind] += len(x[2]); res[kind, x[3]] += 1
                 if all(got[k] >= g for k, g in goal.items()):
                     break                                       # 다 채움(나머지 일은 Pool이 닫히며 버려짐)
                 if i % 50 == 0:
                     print(f'{time.strftime("%H:%M")} 바퀴 {turn} {i}/{len(jobs)} {dict(got)}', flush=True)
     assert keep, '모은 걸음이 없음'
+    f = fit(sum(got.values()), base, frac)
+    if f < frac:                                                 # 15%를 못 채움 → 낮춘 비율에 맞게 종류별 몫을 줄여 자름
+        cut, got = {k: g * f / (1 - f) / (frac / (1 - frac)) for k, g in goal.items()}, collections.Counter()
+        keep = [(k, x) for k, x in keep if got[k] < cut[k] and not got.update({k: len(x[2])})]
+    keep = [x for _, x in keep]
     tmp, dst = os.path.join(out, 'round_fail0.tmp.npz'), os.path.join(out, 'round_fail0.npz')
     np.savez_compressed(tmp, flat=np.concatenate([x[0][0] for x in keep]), n=np.concatenate([x[0][1] for x in keep]),
                         vec=np.concatenate([x[1] for x in keep]), y=np.concatenate([x[2] for x in keep]))
@@ -129,7 +142,7 @@ def drive(out, pt, procs=11, frac=0.15):
             os.remove(c)
     n = sum(got.values())
     stop = {k: round(float(np.concatenate([x[2] for x in keep])[:, 11].mean()), 3) for k in ['all']}
-    print(f'끝: {n}걸음 = 전체의 {100 * n / (base + n):.1f}%, 종류별 {dict(got)}, 판단부 결과 {dict(res)}, 정답 운전사 실패로 뺀 시작 {bad}번, 정지 정답 비율 {stop["all"]}', flush=True)
+    print(f'끝: {n}걸음 = 전체의 {100 * n / (base + n):.1f}%, 비율 {f}, 종류별 {dict(got)}, 판단부 결과 {dict(res)}, 정답 운전사 실패로 뺀 시작 {bad}번, 정지 정답 비율 {stop["all"]}', flush=True)
 
 
 def make_list():
@@ -145,6 +158,7 @@ if __name__ == '__main__':
     # 자기 확인: 복사한 줄의 몫이 원하는 비율과 같은가
     t = collections.Counter(s['kind'] for s in weighted([dict(kind='a')] * 3 + [dict(kind='b')], {'a': .25, 'b': .75}, [dict(kind='o')] * 5))
     assert t == {'a': 2000, 'b': 6000, 'o': 1000}, t
+    assert (fit(200, 900, .15), fit(100, 900, .15), fit(50, 900, .15), fit(10, 900, .15)) == (.15, .1, .05, .05)
     if sys.argv[1] == 'list':
         make_list()
     else:

@@ -43,6 +43,8 @@ PREV_DROP = float(os.environ.get('PREV_DROP', '0'))
 # [추가 2026-12-15 사용자] EXTREME=<비율>: 학습 주행 맵 중 이 비율을 매우 어려운 맵(maps/track.yaml extreme)으로.
 #   정답 운전사가 완주한 씨앗만 쓴다(EXTREME_SEEDS = mission1/extreme_maps.py 출력 json의 finish 목록). 회차마다 목록에서 이어서 뽑음
 EXTREME = float(os.environ.get('EXTREME', '0'))
+OFFWARP = int(os.environ.get('OFFWARP', '0'))
+# ↑ [추가 2026-12-21 사용자] OFFWARP=<맵 수>: 회차마다 이만큼 공식 트랙 변형 맵(maps/track.yaml offwarp). 공식 맵 빨간불 통과가 매우 어려운 맵에 없는 신호등 배치에서만 나서
 EXTREME_SEEDS = os.environ.get('EXTREME_SEEDS', os.path.expanduser('~/cle53_data/extreme_train.json'))
 # ↑ [추가 2026-12-15 사용자] 학습 때 이 비율의 걸음에서 직전 경로(숫자 13~22번) 10개를 0으로. 직전 경로 베끼기(차로 고집, 큰 평가 ② 근접 10판) 대책.
 #   달릴 때(평가·Gazebo·실차)는 지우지 않는다   # [추가 2026-12-13 사용자] 회차당 실패 지점 연습 맵 수(0이면 끔)
@@ -679,6 +681,9 @@ def main():
                     m = int(round(EXTREME * n_map))
                     for j, k in enumerate(np.round(np.arange(m) / EXTREME).astype(int)):
                         jobs[k] = (pool_x[(r * m + j) % len(pool_x)], beta, sd, jobs[k][3], 'extreme', jobs[k][5])
+                for j in range(min(OFFWARP, n_map // 2)):       # 홀수 자리(매우 어려운 맵은 짝수 자리). 씨앗은 평가(offrand 30000~·38000~)와 안 겹치게 5억부터
+                    k = 2 * j + 1
+                    jobs[k] = (500_000_000 + r * n_map + j, beta, sd, jobs[k][3], 'offwarp', jobs[k][5])
                 # [추가 2026-12-12 사용자 제안] 직전 회차 학습 주행에서 실패한 맵을 다시 달린다(맵 수의 1/3까지, 새 맵 자리를 대신함).
                 #   평가 맵(EVAL_SEEDS)은 학습 주행에 없으니 섞이지 않는다. 회차마다 새로 실행되므로 파일로 넘긴다
                 failf = os.path.join(out, 'failed_maps.json')
