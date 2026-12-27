@@ -109,3 +109,21 @@ def test_extreme_maps():
         for a, b in zip(obs, obs[1:]):
             free = (b.s - a.s) % tr.length + s_range(tr, b)[0] - s_range(tr, a)[1]
             assert free >= (c['obstacle']['gap_switch'] if a.lane != b.lane else c['obstacle']['gap']) - 1e-6
+
+
+def test_offwarp_light_random_and_visible():
+    """[추가 2026-12-28] 공식 변형 맵: 신호등 위치가 흩어지고, 모두 보이는 곳이며, 공식 평가 맵의 신호등은 그대로"""
+    from maps.trackgen import light_seen
+    spots = []
+    for seed in range(500_000_000, 500_000_030):
+        tr = make_track(seed, variant='offwarp')
+        lights = [t for t in tr.stops if t.kind == 'light']
+        assert all(light_seen(tr, t.s, 2.0) for t in lights)
+        assert lights[0].states == ('green', 'red')
+        assert (lights[0].s - tr.start_s) % tr.length >= CFG['stop']['gap'] and tr.end_s > tr.start_s + tr.length
+        spots.append(lights[0].s / tr.length)
+        check_obstacles(tr)
+    assert np.ptp(spots) > 0.4
+    a = official_track('A')
+    assert light_seen(a, a.stops[0].s, 1.9) and not light_seen(a, 21.5, 2.0)      # 공식 위치는 보이고, 급커브 바로 뒤는 안 보임
+    assert abs(a.stops[0].s - 24.305) < 0.01

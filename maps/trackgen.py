@@ -8,10 +8,12 @@ from functools import lru_cache
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 
-from common.config import ROOT, load, swing
+from common.config import CFG as VEHICLE, ROOT, load, swing
 from maps.track import Obstacle, StopLine, Track, normals, resample
 
 CFG = load('maps/track.yaml')
+CAM = load('mission1/sim2d.yaml')['perception']['camera']
+FRONT = VEHICLE['vehicle']['front']
 TRIES = 5000
 
 
@@ -150,6 +152,37 @@ def light(rng, s, states):
     return StopLine(s, 'light', c['zone_len'], c['crosswalk_len'], states, rng.uniform(*c['green_delay']))
 
 
+def light_seen(tr, s, far):
+    """[추가 2026-12-28 사용자] 정지선 s의 신호등이 정지선 far m 앞 ~ 1m 앞 내내, 두 차로 모두에서 전방 카메라 화면 안인가.
+    등 위치는 fake_perception.lamps의 무작위 범위 끝값(뒤 1.2~2.0m, 높이 0.70~1.05m, 좌우 0.11m x 2.15배)을 모두 만족해야 한다"""
+    d = np.arange(1.0, far + 1e-6, 0.1)
+    cy, sy, cp, sp = np.cos(CAM['yaw']), np.sin(CAM['yaw']), np.cos(CAM['pitch']), np.sin(CAM['pitch'])
+    th = np.tan(CAM['hfov'] / 2)
+    for lane in (0, 1):
+        p, h = tr.xy(s - d - FRONT, tr.lane_d(lane))             # 차로 중앙을 따라 다가오는 차
+        for back in (1.2, 2.0):
+            for side in (-0.24, 0.24):
+                v = tr.xy(s + back, side)[0] - p
+                x, y = v[:, 0] * np.cos(h) + v[:, 1] * np.sin(h) - CAM['x'], v[:, 1] * np.cos(h) - v[:, 0] * np.sin(h)
+                fwd, left = cy * x + sy * y, cy * y - sy * x
+                for up in (0.70 - CAM['z'], 1.05 - CAM['z']):
+                    depth, high = fwd * cp - up * sp, up * cp + fwd * sp
+                    if np.any((np.abs(left) + 0.04 >= depth * th) | (np.abs(high) + 0.04 >= depth * th * 9 / 16)):   # 0.04 = 등 반지름
+                        return False
+    return True
+
+
+def light_spot(rng, tr, others, far):
+    """[추가 2026-12-28 사용자] 공식 트랙에서 신호등 정지선을 놓을 무작위 위치. others = 출발선·신호등 없는 정지선"""
+    c = CFG['stop']
+    for s in rng.permutation(len(tr.center)) * tr.ds:
+        # 다가가는 길(gap)과 횡단보도 뒤에 다른 선이 없어야 한다(인지는 가장 가까운 정지선 하나만 본다)
+        if all((s - o) % tr.length >= c['gap'] and (o - s) % tr.length >= c['crosswalk_len'] + CFG['obstacle']['keep_out'] for o in others) \
+                and light_seen(tr, s, far):
+            return float(s)
+    raise Reject
+
+
 def add_stops(rng, tr, kinds):
     """정지선을 직선 구간에 추가. kinds: 'red' | 'green' | 'plain'(신호등 없음)"""
     c = CFG['stop']
@@ -159,6 +192,9 @@ def add_stops(rng, tr, kinds):
     todo = list(kinds)
     for s in rng.permutation(np.flatnonzero(ok) * tr.ds):
         if all(wrap_gap(s, g, tr.length) >= c['gap'] for g in [x.s for x in tr.stops] + [tr.start_s]):
+            far = CFG['official'].get('light_see')
+            if far and todo[0] != 'plain' and not light_seen(tr, s, far):
+                continue
             kind = todo.pop(0)
             tr.stops.append(StopLine(float(s), 'plain') if kind == 'plain' else light(rng, float(s), (kind,)))
             if not todo:
@@ -356,7 +392,9 @@ def build_official(name, pts, rng):
         return float((s[i] + (xy - ref[i]) @ tan[i]) % tr.length)
 
     tr.start_s = at(c['start_xy'])
-    tr.stops = [light(rng, at(c['stop_xy']), ('green', 'red')), StopLine(at(c['plain_xy']), 'plain')]
+    plain = at(c['plain_xy'])
+    stop = light_spot(rng, tr, (tr.start_s, plain), c['light_see']) if c.get('light_see') else at(c['stop_xy'])
+    tr.stops = [light(rng, stop, ('green', 'red')), StopLine(plain, 'plain')]
     tr.end_s = tr.start_s + tr.length + (tr.stops[0].s - tr.start_s) % tr.length + CFG['stop']['crosswalk_len'] + 1.0
     return tr, at
 
