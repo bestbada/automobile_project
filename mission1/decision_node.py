@@ -7,13 +7,14 @@ import os
 import array
 import pickle
 import sys
+import time
 
 import numpy as np
 
 import rclpy
 import torch
 from rclpy.node import Node
-from std_msgs.msg import Float32MultiArray
+from std_msgs.msg import Empty, Float32MultiArray
 
 from common.config import CFG
 from common.controller import Controller
@@ -43,11 +44,19 @@ class DecisionNode(Node):
         self.pub = self.create_publisher(MotionCommand, 'topic_control_signal', 1)
         self.mem_pub = self.create_publisher(Float32MultiArray, 'mission1/perception_mem', 1)
         self.dec_pub = self.create_publisher(Float32MultiArray, 'mission1/decision', 1)   # 보기 창(nets_view)용 판단 출력
+        if os.environ.get('KEY_GATE') == '1':          # [추가 2026-12-28] 출발 전에 몇 번 계산해 걸린 시간을 적는다. 명령이 0.3초 늦으면 브리지가 멈추므로 확인용(GPU 첫 계산 준비도 겸함)
+            t = [time.monotonic()]
+            for _ in range(5):
+                decide_step(self.net, *features(dict(perception=PerceptionOutput(), last=self.last, v_cmd=0.0, steer=0.0, bev=self.mem.bev_src())))
+                t.append(time.monotonic())
+            self.get_logger().info('판단 미리 계산(ms): ' + ' '.join(f'{x * 1000:.0f}' for x in np.diff(t)))
         self.create_timer(CFG['dt'], self.tick)
         # [추가 2026-12-13] KEY_GATE=1: 아무 키로 출발/정지(규정 3.1.4). 처음은 정지라 출발 신호 전에 모터가 안 돈다. 실차용(Gazebo 시험은 끔)
         self.gate = KeyGate() if os.environ.get('KEY_GATE') == '1' else None
         if self.gate:
             self.get_logger().info('정지 상태: 출발 신호 뒤 아무 키나 누르면 출발, 다시 누르면 정지')
+            # [추가 2026-12-28 사용자] 실차 브리지(real_car.py)가 센서 끊김을 알리면 '정지'로. 센서가 돌아와도 키를 눌러야 출발
+            self.create_subscription(Empty, 'mission1/motor_cut', lambda m: setattr(self.gate, 'go', False), 1)
         self.rec, self.rec_path = [], os.environ.get('NETS_LOG')   # 원인 확인용: (시각, 기억 더한 인지, 판단, 조향, PWM)를 npy로
         self.grid_rec, self.frame_rec, self.grid_path = [], [], os.environ.get('NETS_GRID')
         for f in ([self.grid_path, self.grid_path + '.frames'] if self.grid_path else []):

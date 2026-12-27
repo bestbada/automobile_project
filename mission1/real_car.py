@@ -1,7 +1,8 @@
 """실차 브리지(ROS2, 2026-12-28): 인지·판단 노드와 실제 차를 잇는다. 켜는 법은 mission1/run_real.sh
   python3 -m mission1.real_car car [--go]          아두이노(car_drive.ino)·라이다. --go가 없으면 모터에는 0만 보냄(센서 확인용)
   python3 -m mission1.real_car cam <장치> <토픽>    카메라 한 대(1024x576). 모터 제어를 늦추지 않게 따로 띄운다
-[안전] 인지(mission1/perception)·판단 명령·조향 가변저항 중 하나라도 끊기면 모터를 모두 끈다. 다시 들어오면 이어서 간다.
+[안전] 인지·판단 명령·조향 가변저항·라이다·초음파·후방 카메라 중 하나라도 끊기면 모터를 모두 끄고 판단 노드를 '정지'로 돌린다.
+  다시 들어와도 키를 눌러야 출발한다(2026-12-28 사용자)
 설정(환경 변수): ARD 아두이노 포트, MAX_PWM 구동 상한(0~255), STEER_CAL 조향 보정 파일(steer_cal.py 결과)"""
 import array
 import json
@@ -15,7 +16,8 @@ import numpy as np
 from common.config import ROOT
 
 US = ('left', 'front_center', 'right', 'rear_right', 'rear_center', 'rear_left')   # 아두이노가 보내는 순서(측정결과 11절)
-STALE = dict(perception=0.5, cmd=0.3, adc=0.2)      # 이 시간(초) 넘게 새 값이 없으면 모터 끔. 인지 8장/초·판단 10번/초·ADC 100번/초
+STALE = dict(perception=0.5, cmd=0.3, adc=0.2, scan=0.5, ultrasonic=0.5, rear_camera=0.5)   # 이 시간(초) 넘게 새 값이 없으면 모터 끔
+# ↑ 라이다·초음파·후방은 끊겨도 인지 노드가 마지막 값으로 계속 돌아서 여기서 따로 본다. 전방 카메라는 끊기면 인지가 멈춤
 WEAK, STRONG, NEAR, DEAD = 140, 255, 40, 4          # 조향 모터 세기: 100은 안 움직임. 255는 목표를 최대 17 넘어가므로 가까우면 줄임(측정결과 10절)
 
 
@@ -67,7 +69,7 @@ def car(go):
     from rclpy.node import Node
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import LaserScan, Range
-    from std_msgs.msg import Float32MultiArray
+    from std_msgs.msg import Empty, Float32MultiArray
     from interfaces_pkg.msg import MotionCommand
     port = os.environ.get('ARD', '/dev/serial/by-id/usb-Arduino__www.arduino.cc__0042_24238313136351507071-if00')
     max_pwm = int(os.environ.get('MAX_PWM', '102'))
@@ -82,11 +84,13 @@ def car(go):
     seen, val = dict.fromkeys(STALE, -1e9), dict(cmd=(0, 0, 0), adc=-1)
     us_pub = [node.create_publisher(Range, f'/ultrasonic/{u}', qos_profile_sensor_data) for u in US]
     scan_pub = node.create_publisher(LaserScan, '/scan', qos_profile_sensor_data)
+    cut_pub = node.create_publisher(Empty, 'mission1/motor_cut', 1)   # 판단 노드(decision_node)를 '정지'로
 
     def got_cmd(m):
         val['cmd'], seen['cmd'] = (m.steering, m.left_speed, m.right_speed), now()
 
     def got_scan(m):
+        seen['scan'] = now()
         m.ranges = array.array('f', turn_scan(m.ranges).tobytes())
         m.intensities = array.array('f')
         scan_pub.publish(m)
@@ -103,6 +107,7 @@ def car(go):
                     val['adc'], seen['adc'] = int(q[6]), now()
                 elif q[0] == 'U' and len(q) == 8:
                     v = [int(x) for x in q[2:]]
+                    seen['ultrasonic'] = now()
                     for p, x in zip(us_pub, v):
                         r = Range(min_range=0.02, max_range=4.0, field_of_view=0.26, range=us_range(x))
                         r.header.stamp = node.get_clock().now().to_msg()
@@ -113,11 +118,17 @@ def car(go):
             except ValueError:
                 pass                                 # 깨진 줄은 버림
 
-    why_old = [None]
+    why_old, held = [None], [False]
 
     def tick():
         t = now()
         out, why = motor(val['cmd'], val['adc'], {k: t - s for k, s in seen.items()}, cal, max_pwm, go)
+        if go and why:
+            held[0] = True
+            cut_pub.publish(Empty())
+        elif held[0]:                                # 판단 노드가 정지(0 명령)로 바뀐 걸 볼 때까지는 계속 끔
+            held[0] = any(val['cmd'])
+            out = (0, 0, 0) if held[0] else out
         try:
             ard.write(b'C,%d,%d,%d\n' % out)
         except Exception as e:
@@ -129,6 +140,7 @@ def car(go):
     node.create_subscription(MotionCommand, 'topic_control_signal', got_cmd, 1)
     node.create_subscription(Float32MultiArray, 'mission1/perception', lambda m: seen.__setitem__('perception', now()), 1)
     node.create_subscription(LaserScan, '/scan_raw', got_scan, qos_profile_sensor_data)
+    node.create_subscription(Empty, '/rear_camera/image_raw_alive', lambda m: seen.__setitem__('rear_camera', now()), 1)
     node.create_timer(0.01, tick)
     threading.Thread(target=read, daemon=True).start()
     try:
@@ -150,9 +162,11 @@ def cam(dev, topic):
     from rclpy.node import Node
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Image
+    from std_msgs.msg import Empty
     rclpy.init()
     node = Node('mission1_cam_' + topic.strip('/').split('/')[0])
     pub = node.create_publisher(Image, topic, qos_profile_sensor_data)
+    alive = node.create_publisher(Empty, topic + '_alive', 1)   # 브리지가 사진 전체를 안 받고도 끊김을 알게
     live = dev.startswith('/dev/')                   # 아니면 영상 파일(차 없이 시험)
     cap = cv2.VideoCapture(os.path.realpath(dev), cv2.CAP_V4L2) if live else cv2.VideoCapture(dev)
     if live:
@@ -170,6 +184,7 @@ def cam(dev, topic):
         m.header.stamp = node.get_clock().now().to_msg()
         m.data = array.array('B', img.tobytes())
         pub.publish(m)
+        alive.publish(Empty())
         n += 1
         if n % 300 == 0:
             node.get_logger().info(f'{topic} 초당 {n / (time.monotonic() - t0):.1f}장')

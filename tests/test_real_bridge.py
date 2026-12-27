@@ -5,7 +5,7 @@ from mission1 import real_car as R
 from mission1.capture import US as NET_US
 
 CAL = dict(left=642, mid=518, right=375)
-OK = dict(perception=0.1, cmd=0.1, adc=0.01)
+OK = dict.fromkeys(R.STALE, 0.01)
 
 
 def test_steer_direction_and_range():
