@@ -34,3 +34,16 @@ def test_scan_and_ultrasonic():
     assert s[180] == 1.0 and s[270] == 2.0                                       # 그물: 180번 = 정면, 270번(+90도) = 왼쪽
     assert abs(R.us_range(5831) - 1.0) < 0.01 and R.us_range(-1) == R.us_range(-2) == float('inf')
     assert set(R.US) == set(NET_US)
+
+
+def test_perc_read_line():
+    """[추가 2026-12-30] 측정용 읽기: 정지선 50cm, 앞 범퍼에서 약 1m 앞 장애물, 빨강, 후방 +10cm"""
+    from common.interfaces import CELL, GRID_X, GRID_Y, RED, PerceptionOutput
+    from mission1.perc_read import line
+    p = PerceptionOutput(stopline_exists=1, stopline_dist=.5, light_state=RED)
+    p.occ_grid[int((1.81 - GRID_X[0]) / CELL):, int((0 - GRID_Y[0]) / CELL)] = 1
+    p.occ_grid[:, 0] = 1                              # 차 폭 밖(왼·오른쪽 끝)은 세지 않음
+    p.rear_lane[:] = 1, .10, 0
+    s = line([PerceptionOutput.from_array(p.to_array())] * 3)
+    assert '정지선 50cm' in s and '신호 빨강' in s and '후방 +10cm' in s
+    assert 97 <= int(s.split('장애물 ')[1].split('cm')[0]) <= 103
