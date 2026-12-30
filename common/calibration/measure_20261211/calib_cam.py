@@ -53,8 +53,8 @@ def solve(pts):
 
 
 def main():
-    dev = {'front': '/dev/v4l/by-path/pci-0000:00:14.0-usb-0:3.4.1:1.0-video-index0',
-           'rear': '/dev/v4l/by-path/pci-0000:00:14.0-usb-0:3.3:1.0-video-index0'}[name]
+    dev = {'front': os.environ.get('CAM_FRONT', '/dev/v4l/by-path/pci-0000:00:14.0-usb-0:3.4.1:1.0-video-index0'),
+           'rear': os.environ.get('CAM_REAR', '/dev/v4l/by-path/pci-0000:00:14.0-usb-0:3.3:1.0-video-index0')}[name]
     cap = cv2.VideoCapture(os.path.realpath(dev), cv2.CAP_V4L2)
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG')); cap.set(3, W); cap.set(4, H); cap.set(5, 30)
     cap.set(cv2.CAP_PROP_AUTOFOCUS, 0); cap.set(cv2.CAP_PROP_FOCUS, 20)     # 초점이 바뀌면 화각도 변하므로 고정

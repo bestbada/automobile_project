@@ -4,7 +4,7 @@ import os, threading, time, tkinter
 import cv2
 import numpy as np
 
-DEV = '/dev/v4l/by-path/pci-0000:00:14.0-usb-0:3.4.1:1.0-video-index0'
+DEV = os.environ.get('CAM_FRONT', '/dev/v4l/by-path/pci-0000:00:14.0-usb-0:3.4.1:1.0-video-index0')
 NEED, LIMIT = 50, 150            # 모을 전환 수, 최대 시간(초)
 frames, run = [], True           # (읽은 시각, 카메라가 찍은 시각, 축소 화면)
 

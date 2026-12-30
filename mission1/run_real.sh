@@ -8,7 +8,9 @@
 cd "$(dirname "$0")/.." || exit 1
 for f in "$1" "$2" "$3" "$CAM_FRONT" "$CAM_REAR"; do [ -e "$f" ] || { echo "없음: $f"; exit 1; }; done
 export OUT=${OUT:-$HOME/cle53_real/$(date +%m%d_%H%M%S)}; mkdir -p "$OUT"
-source /opt/ros/humble/setup.bash; [ -f "${WS:-$HOME/ros2_ws}/install/setup.bash" ] && source "${WS:-$HOME/ros2_ws}/install/setup.bash"; source install/setup.bash
+source /opt/ros/humble/setup.bash; [ -f "${WS:-$HOME/ros2_ws}/install/setup.bash" ] && source "${WS:-$HOME/ros2_ws}/install/setup.bash"
+for d in . ../..; do [ -f $d/install/setup.bash ] && { source $d/install/setup.bash; break; }; done   # 저장소 안 또는 바깥 워크스페이스(ws/src/저장소)에서 빌드
+python3 -c 'import interfaces_pkg.msg' 2>/dev/null || { echo "interfaces_pkg가 빌드되지 않음: colcon build --packages-select interfaces_pkg"; exit 1; }
 pids=()
 trap 'kill -INT "${pids[@]}" 2>/dev/null; sleep 1; kill -9 "${pids[@]}" 2>/dev/null' EXIT
 bg() { local n=$1; shift; "$@" > "$OUT/$n.log" 2>&1 < /dev/null & pids+=($!); }

@@ -30,10 +30,8 @@ def check_and_download_model(file, destination_path):
 HOME = os.path.expanduser("~")
     
 def get_base_path(extra_dirs=None, repeat_last=False):
-    # p = os.path.dirname(os.path.abspath(__file__)).split("/")
-    p = os.path.dirname(os.path.abspath(__name__)).split("/")
     pkg = "simulation_pkg"
-    BASE_PATH = os.path.join("/", *p[1:4], "src", pkg)
+    BASE_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))   # 이 파일은 늘 src/simulation_pkg/simulation_pkg/lib에서 읽힌다(__init__.get_py)
 
     if repeat_last:
         BASE_PATH = os.path.join(BASE_PATH, pkg)
