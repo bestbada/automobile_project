@@ -21,7 +21,7 @@ CURVE_PWM, CURVE_SEC = 100, 2.0   # 커브 한계. 60%까지 반지름이 일정
 STEER_PWM = 140       # 조향 모터 세기(실측: 100은 거의 안 움직임)
 LIFT_PITCH = 5.0      # 이보다 앞으로 기울어야(도) 뒷바퀴가 들린 것으로 본다. 바닥 3.5도, 들었을 때 6.4도(실측)
 ARD = '/dev/serial/by-id/usb-Arduino__www.arduino.cc__0042_24238313136351507071-if00'
-CAM = '/dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920-video-index0'
+CAM = os.environ.get('CAM_FRONT', '/dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920-video-index0')   # run_real.sh와 같은 변수. 비우면 12/11 노트북 경로
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', time.strftime('%Y%m%d'))
 
 
